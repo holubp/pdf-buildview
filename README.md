@@ -1,86 +1,170 @@
-# pdfjs-coordinates
-
-A PDFjs based viewer that allows copying coordinates in cm on the page wherever you click - useful for positioning LaTeX TikZ elements on the page.
-
 # PDF.js Cursor Coordinates Viewer
 
-A lightweight browser-based PDF viewer using PDF.js (ES Modules) that:
+A static PDF.js viewer for reading page coordinates and positioning elements
+such as LaTeX TikZ nodes. Coordinates start at the displayed page's **top left**,
+with X increasing rightward and Y downward.
 
-- Renders PDF pages on an HTML5 `<canvas>`
-- Tracks cursor X/Y in **centimeters** and copies `(X.XXcm,Y.YYcm)` format
-- Navigates pages via **Prev/Next** buttons, **‹/›** keys, or **swipe** gestures
-- Zooms in/out via **pinch** (touch) or **dropdown menu**
-- Supports **drag & drop** of a PDF onto the canvas
+## Start the viewer
 
----
+Python 3 and a modern browser are required for the supplied launcher. No package
+installation or build step is needed; PDF.js and its matching worker are bundled
+in `pdfjs/`.
 
-## Project Structure
-
-```
-pdfjs-coordinates/
-+¦¦ index.html         ‹ main HTML
-+¦¦ viewer.mjs         ‹ ES module with all logic
-+¦¦ README.md          ‹ this file
-L¦¦ pdfjs/
-    +¦¦ pdf.mjs        ‹ PDF.js ES Module (v4.x+)
-    L¦¦ pdf.worker.mjs ‹ PDF.js Worker Module
+```sh
+sh run.sh
+sh run.sh /path/to/document.pdf
+sh run.sh --port 8080 'my document.pdf'
 ```
 
-> **Note:** Download `pdf.mjs` and `pdf.worker.mjs` from the [PDF.js Releases page](https://github.com/mozilla/pdf.js/releases) (v4.x or newer).
+Open the URL printed by the launcher (default `http://127.0.0.1:8000/`). The server
+binds to localhost and serves only viewer assets and the one configured PDF,
+including when that PDF lives outside the repository. Without a filename, use
+**Choose File** or drag a PDF onto the page. Relative filenames resolve from the
+directory where you run the command, not the repository directory. `--` ends
+options if a filename starts with `-`.
 
----
+Under Cygwin, both Cygwin and quoted Windows paths work:
 
-## Prerequisites
-
-- A modern browser with ES Module support.
-- A simple HTTP server (browser security won’t allow ES Modules over `file://`).
-
-Example (Python):
-
-```bash
-cd pdfjs-coordinates
-python -m http.server 8000
+```sh
+sh run.sh '/cygdrive/c/Users/me/My document.pdf'
+sh run.sh 'C:\Users\me\My document.pdf'
+sh run.sh 'C:/Users/me/My document.pdf'
 ```
 
-Open your browser and navigate to [http://localhost:8000](http://localhost:8000).
+The launcher discovers `python3`, falling back to `python` if it is Python 3.
+Select an existing interpreter using `PYTHON`; its value must be one executable
+name/path, without command-line arguments:
 
----
-
-## Usage
-
-1. **Load or Drop**  
-   - Click **“Choose File”** to open a PDF, or  
-   - **Drag & drop** a PDF file onto the dashed canvas border.
-
-2. **Navigate Pages**  
-   - **Prev/Next** buttons  
-   - Keyboard **‹ / ›**  
-   - **Swipe** left/right (touch devices)
-
-3. **Zoom**  
-   - **Dropdown** select (50%–300%)  
-   - **Pinch** gesture (touch devices)
-
-4. **Coordinates**  
-   - Move the mouse over the PDF to see `(X.XXcm,Y.XXcm)` at the bottom.  
-   - Click the canvas to copy that exact string to your clipboard.
-
----
-
-## How to use it in TikZ
-
-This is how you can use the resulting coordinates:
-
+```sh
+PYTHON='/cygdrive/c/Python313/python.exe' sh run.sh 'C:\work\document.pdf'
 ```
+
+The launcher converts both the script path and PDF path for the selected runtime
+using Cygwin's `cygpath`. Native Windows Python can use Windows writer exclusion;
+Cygwin-built Python uses the portable stability checks described below.
+
+For static hosting without the optional PDF endpoint, you can still use
+`python3 -m http.server 8000` or any static HTTP server. ES modules require HTTP
+rather than opening `index.html` through `file://`.
+
+## Controls
+
+| Action | Control |
+| --- | --- |
+| Open PDF | Choose File, drag/drop, or supply a filename to `run.sh` |
+| Re-read current PDF | **R**, without Ctrl/Alt/Shift/Command |
+| Automatic refresh | **Auto-refresh** checkbox; available for the server PDF, initially off |
+| Previous/next page | Buttons, **P/N**, **Ctrl+Left/Right**, or a one-finger horizontal swipe |
+| Zoom | Dropdown, **+ / -**, or two-finger pinch |
+| Coordinate units | **Units** dropdown: **cm** (default), **mm**, **in** |
+| Move crosshair | Mouse, or **Alt+Arrow** in one CSS-pixel increments |
+| Copy coordinates | Click with **Auto-copy** checked |
+| Copy without parentheses | **Shift+click**, including with Auto-copy unchecked |
+| Scroll | Browser scrolling, Arrow/PageUp/PageDown; **Ctrl+Up/Down** scrolls vertically |
+| Help | Help button or **H**; **Esc** closes it |
+
+All coordinate values have two decimal places and a unit suffix. A normal click
+copies `(2.54cm,5.08cm)`; Shift+click copies `2.54cm,5.08cm`. In inches, those
+positions become `(1.00in,2.00in)`. Changing units updates the crosshair readout
+immediately without changing the page or zoom. The selected unit survives reload
+and opening another file. Clipboard access requires browser permission and a
+secure context; the localhost URL is suitable. Copy failures are shown below the
+page instead of reporting success.
+
+## Re-reading and generated PDFs
+
+**R** reads fresh contents from the active source:
+
+- A PDF configured on the server is re-read from its pathname in Firefox and
+  Chrome. It opens automatically when the viewer starts.
+- Where supported, Choose File retains a browser file handle and R reads it
+  again. Dropped files also retain a handle when the browser supplies one.
+- Ordinary file selections/drops without a persistent handle cannot be reliably
+  re-read. R shows a warning **below the page**, suggesting that you choose/drop
+  the updated file again or start `sh run.sh '/path/to/document.pdf'`.
+
+Selecting a different file changes the active source. The viewer never silently
+reloads the previously configured server PDF in place of a local selection.
+Cancelled or failed selections keep the previous loaded document available.
+
+Manual and automatic re-reading preserve **page number, zoom, and scroll
+position**, regardless of the **Retain viewport** checkbox. That checkbox applies
+to opening a different file. If the replacement has fewer pages or smaller page
+dimensions, page/scroll positions are clamped only as necessary.
+
+Enable **Auto-refresh** to poll the server PDF once per second. The server waits
+for at least two seconds without changes to file identity, size, or modification
+time, and checks that the file is unchanged while capturing its bytes. On native
+Windows Python, capture additionally uses a read handle that excludes conflicting
+write access. The handle is held only while copying bytes into memory, then
+released before HTTP transmission and browser parsing. This briefly prevents new
+writers from opening the same file; it is not held while rendering or waiting.
+
+These checks work without modifying pdflatex, xelatex, lualatex, or other
+generators. They **do not prove that all generation passes have finished**: a
+generator might close the file and reopen it later. On POSIX/Cygwin Python,
+unchanged metadata is a heuristic and a paused writer can appear ready. Even a
+valid intermediate PDF may be displayed between passes.
+
+Unfinished, corrupt, missing, or locked output produces a persistent warning
+below the page. The viewer checks the PDF header/end marker, then stages PDF.js
+loading and rendering away from the visible canvas. A failed attempt keeps the
+**complete previous PDF in memory**, so all its pages remain navigable and
+zoomable, including pages not visited before the disk file became invalid.
+Pages are rendered on demand; they are not all prerendered. No further reads of
+the disk file are needed to navigate the retained document.
+
+Automatic retries remain paced while enabled, without a fixed generation timeout
+or modal alert loop. An invalid file left behind by a failed generator is not
+marked successfully loaded. R can retry it; successful replacement clears the
+warning. Initial unreadable files also show an error and allow later recovery or
+another file selection. Loading and rendering a candidate does not exhaustively
+validate every page of the PDF. Replacements temporarily require memory for both
+the old and candidate documents and their rendered pages.
+
+## TikZ example
+
+```latex
 \begin{tikzpicture}[remember picture,overlay,
-	yscale=-1, shift={(current page.north west)},
-    ]
+    yscale=-1, shift={(current page.north west)}]
     \node at (4cm,9.77cm) {test};
 \end{tikzpicture}
 ```
 
+## Development and verification
+
+- `index.html`: controls, styles, help, and below-page status messages.
+- `viewer.mjs`: browser events, PDF.js staging, canvases, and viewport state.
+- `viewer-core.mjs`: coordinate formatting, source readers, serialized replacement,
+  and automatic-refresh control.
+- `run.sh`, `server.py`, `file_snapshot.py`: launcher, fixed-source HTTP server,
+  and passive readiness/snapshot handling.
+- `pdfjs/`: vendored PDF.js assets; keep the library and worker versions matched.
+
+Run the dependency-free checks from the repository root:
+
+```sh
+python3 -m unittest discover -s tests -p 'test_*.py' -v
+node --test tests/*.test.mjs
+sh -n run.sh
+node --check viewer.mjs
+node --check viewer-core.mjs
+python3 -m py_compile server.py file_snapshot.py
+```
+
+Tests cover real local HTTP requests and shell subprocesses, plus browser UI
+behavior using DOM/PDF.js fakes. Native Windows writer/mapping tests skip on other
+runtimes. Cygwin conversion tests use stubs and are not actual Cygwin validation.
+Real Firefox/Chrome rendering, clipboard permissions, touch behavior, and native
+Windows/Cygwin behavior still require checks on those platforms.
+
+For architecture and platform verification steps, see [DEVELOPMENT.md](DEVELOPMENT.md).
+If pytest is already installed, `python3 -m pytest -q` runs the same Python tests.
+The optional Hypothesis readiness test explores varied write/quiet-period
+sequences when Hypothesis is available and skips when it is absent. Neither is
+a runtime dependency; installing them is unnecessary to run the viewer or the
+standard test suites.
 
 ## License
 
-Apache License
-
+Apache License; see [LICENSE](LICENSE).

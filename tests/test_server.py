@@ -1,0 +1,146 @@
+"""Real HTTP tests for fixed-source serving and mutable PDF snapshots."""
+import json
+import io
+from contextlib import redirect_stdout
+from types import SimpleNamespace
+from unittest.mock import patch
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from urllib.error import HTTPError
+from urllib.request import urlopen, Request
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        self.assertTrue((ROOT / 'server.py').exists(), 'server implementation is missing')
+        import server
+        self.module = server
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.pdf = Path(self.tmp.name) / 'a space ü.pdf'
+        self.pdf.write_bytes(b'%PDF-first')
+        self.now = [0.0]
+        self.http = server.create_server(self.pdf, port=0, clock=lambda: self.now[0])
+        self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.stop)
+        self.base = f'http://127.0.0.1:{self.http.server_port}'
+
+    def stop(self):
+        self.http.shutdown()
+        self.http.server_close()
+        self.thread.join()
+
+    def get(self, path):
+        return urlopen(self.base + path, timeout=3)
+
+    def ready(self):
+        with self.get('/api/source') as response:
+            first = json.load(response)
+        self.assertFalse(first['ready'])
+        self.now[0] += 2.1
+        with self.get('/api/source') as response:
+            return json.load(response)
+
+    def test_current_bytes_atomic_replacement_and_versions(self):
+        first = self.ready()
+        with self.get('/api/pdf') as response:
+            self.assertEqual(response.read(), b'%PDF-first')
+            self.assertEqual(response.headers['X-PDF-Version'], first['version'])
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        replacement = self.pdf.with_suffix('.new')
+        replacement.write_bytes(b'%PDF-replaced')
+        replacement.replace(self.pdf)
+        second = self.ready()
+        self.assertNotEqual(second['version'], first['version'])
+        with self.get('/api/pdf') as response:
+            self.assertEqual(response.read(), b'%PDF-replaced')
+
+    def test_busy_and_missing_are_retryable(self):
+        with self.assertRaises(HTTPError) as caught:
+            self.get('/api/pdf')
+        self.assertEqual(caught.exception.code, 503)
+        caught.exception.close()
+        self.ready()
+        self.pdf.unlink()
+        with self.get('/api/source') as response:
+            status = json.load(response)
+            self.assertTrue(status['available'])
+            self.assertFalse(status['ready'])
+            self.assertNotIn(str(self.pdf), json.dumps(status))
+        with self.assertRaises(HTTPError) as caught:
+            self.get('/api/pdf')
+        self.assertEqual(caught.exception.code, 503)
+        caught.exception.close()
+
+    def test_static_allowlist_and_mime(self):
+        for path in ['/', '/viewer.mjs', '/viewer-core.mjs', '/pdfjs/pdf.mjs', '/pdfjs/pdf.worker.mjs']:
+            with self.get(path) as response:
+                self.assertEqual(response.status, 200)
+                if path.endswith('.mjs'):
+                    self.assertIn('javascript', response.headers['Content-Type'])
+        for path in ['/server.py', '/AGENTS.md', '/.git/config', '/pdfjs/../server.py', '/api/pdf?path=/etc/passwd', '/pdfjs/', '/%2e%2e/server.py']:
+            with self.assertRaises(HTTPError) as caught:
+                self.get(path)
+            caught.exception.close()
+
+    def test_configured_symlink_keeps_following_its_published_path(self):
+        from file_snapshot import PDFSource
+        link = Path(self.tmp.name) / 'published.pdf'
+        try:
+            link.symlink_to(self.pdf)
+        except OSError:
+            self.skipTest('symlinks unavailable on this runtime/filesystem')
+        captured = []
+        def fake_server(path, **kwargs):
+            captured.append(path)
+            return SimpleNamespace(server_port=8000, serve_forever=lambda: None, server_close=lambda: None)
+        with patch.object(self.module, 'create_server', fake_server), redirect_stdout(io.StringIO()):
+            self.module.main([str(link)])
+        source = PDFSource(captured[0], clock=lambda: self.now[0])
+        self.now[0] += 2.1
+        self.assertEqual(source.snapshot()[0], b'%PDF-first')
+        other = Path(self.tmp.name) / 'other.pdf'
+        other.write_bytes(b'%PDF-published-second')
+        replacement = link.with_suffix('.new')
+        replacement.symlink_to(other)
+        replacement.replace(link)
+        self.assertFalse(source.status()['ready'])
+        self.now[0] += 2.1
+        self.assertEqual(source.snapshot()[0], b'%PDF-published-second')
+
+    def test_default_http_port_accepts_bare_localhost_host(self):
+        # Exercise browser Host spelling without requiring a privileged port bind.
+        self.http.server_port = 80
+        for host in ['127.0.0.1', 'localhost', '127.0.0.1:80', 'localhost:80']:
+            with urlopen(Request(self.base + '/', headers={'Host': host})) as response:
+                self.assertEqual(response.status, 200)
+        with self.assertRaises(HTTPError) as caught:
+            urlopen(Request(self.base + '/', headers={'Host': 'unrelated.example'}))
+        self.assertEqual(caught.exception.code, 403)
+        caught.exception.close()
+
+    def test_no_configured_source(self):
+        other = self.module.create_server(None, port=0)
+        thread = threading.Thread(target=other.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f'http://127.0.0.1:{other.server_port}'
+            with urlopen(base + '/api/source') as response:
+                self.assertFalse(json.load(response)['available'])
+            with self.assertRaises(HTTPError) as caught:
+                urlopen(base + '/api/pdf')
+            self.assertEqual(caught.exception.code, 404)
+            caught.exception.close()
+        finally:
+            other.shutdown()
+            other.server_close()
+            thread.join()
+
+
+if __name__ == '__main__':
+    unittest.main()

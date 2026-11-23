@@ -1,0 +1,195 @@
+/** Source-independent coordinates and transactional PDF replacement. */
+export function formatCoordinates(x, y, scale, unit = 'cm', parentheses = true) {
+  const factor = { cm: 2.54 / 72, mm: 25.4 / 72, in: 1 / 72 }[unit];
+  if (!factor || !Number.isFinite(scale) || scale <= 0) throw Error('Invalid units or zoom');
+  const text = `${(x / scale * factor).toFixed(2)}${unit},${(y / scale * factor).toFixed(2)}${unit}`;
+  return parentheses ? `(${text})` : text;
+}
+
+export function isEditable(target) {
+  return target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName);
+}
+
+export function isReloadKey(event) {
+  return event.key?.toLowerCase() === 'r' && !isEditable(event.target) &&
+    !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
+}
+
+export const SNAPSHOT_WARNING = "Reload failed: this file cannot be re-read directly in this browser. Choose or drop the updated PDF again, or restart the server with: sh run.sh '/path/to/document.pdf'.";
+
+export function validateEnvelope(bytes) {
+  // PDF.js can recover some truncated files. Do not publish unfinished output
+  // merely because its first page can be recovered.
+  const decoder = new TextDecoder('latin1');
+  if (!decoder.decode(bytes.subarray(0, 1024)).includes('%PDF-') ||
+      !/%%EOF[\x00\t\n\f\r ]*$/.test(decoder.decode(bytes.subarray(-1024)))) {
+    throw Error('PDF is unfinished or corrupt (missing PDF header or end marker)');
+  }
+}
+
+export function fileSource(file, handle = null) {
+  return {
+    kind: handle ? 'handle' : 'snapshot', reloadable: Boolean(handle),
+    async read() {
+      const current = handle ? await handle.getFile() : file;
+      return { bytes: new Uint8Array(await current.arrayBuffer()), version: null };
+    },
+  };
+}
+
+export function serverSource(fetcher) {
+  return {
+    kind: 'server', reloadable: true,
+    async read(signal) {
+      const response = await fetcher('/api/pdf', { cache: 'no-store', signal });
+      if (!response.ok) {
+        const error = Error(await response.text() || `PDF request failed (${response.status})`);
+        error.busy = response.status === 503;
+        throw error;
+      }
+      return { bytes: new Uint8Array(await response.arrayBuffer()), version: response.headers.get('X-PDF-Version') };
+    },
+  };
+}
+
+export class ReloadController {
+  constructor({ getView, prepare, commit, report, onSource = () => {} }) {
+    Object.assign(this, { getView, prepare, commit, report, onSource });
+    this.source = null;
+    this.active = null;
+    this.version = null;
+    this.epoch = 0;
+    this._queue = Promise.resolve();
+    this._reloading = null;
+    this.lastBusy = false;
+  }
+
+  enqueue(work) {
+    const pending = this._queue.then(work);
+    this._queue = pending.catch(() => {});
+    return pending;
+  }
+
+  select(source, { retain = true } = {}) {
+    const epoch = ++this.epoch;
+    this._abort?.abort();
+    this._reloading = null;
+    if (!this.active) {
+      this.source = source;
+      this.onSource(source);
+    }
+    return this.enqueue(() => this.replace(source, epoch, { retain }));
+  }
+
+  reload({ guard = () => true } = {}) {
+    if (!this.source?.reloadable) {
+      this.report(SNAPSHOT_WARNING);
+      return Promise.resolve(false);
+    }
+    if (this._reloading) return this._reloading;
+    const epoch = this.epoch, source = this.source;
+    const pending = this.enqueue(() => this.replace(source, epoch, {
+      retain: true, guard: () => this.source === source && guard(),
+    }));
+    this._reloading = pending;
+    pending.finally(() => { if (this._reloading === pending) this._reloading = null; });
+    return pending;
+  }
+
+  async replace(source, epoch, { retain, guard = () => true }) {
+    const current = () => epoch === this.epoch && guard();
+    if (!current()) return false;
+    let candidate;
+    this.lastBusy = false;
+    const abort = new AbortController();
+    this._abort = abort;
+    try {
+      const { bytes, version = null } = await source.read(abort.signal);
+      if (!current()) return false;
+      validateEnvelope(bytes);
+      // Capture the view after the read, so scrolling while waiting is retained.
+      const view = this.getView();
+      if (!retain) Object.assign(view, { page: 1, x: 0, y: 0, containerX: 0, containerY: 0 });
+      candidate = await this.prepare(bytes, view);
+      if (!current()) { await candidate.destroy?.(); return false; }
+      // Account for scrolling while PDF.js parsed/rendered the staged candidate.
+      if (retain) {
+        const latest = this.getView();
+        for (const key of ['x', 'y', 'containerX', 'containerY']) view[key] = latest[key];
+      }
+      this.commit(candidate, view);
+      const old = this.active;
+      this.active = { ...candidate, bytes };
+      this.source = source;
+      this.version = version;
+      this.report('');
+      this.onSource(source);
+      if (old) await this.dispose(old);
+      return true;
+    } catch (error) {
+      if (candidate) await this.dispose(candidate);
+      if (current()) {
+        this.lastBusy = Boolean(error.busy);
+        this.report(`Reload failed: ${error.message}. Keeping the last readable PDF, if available. Retry with R or enable Auto-refresh for the server PDF.`);
+      }
+      return false;
+    } finally {
+      if (this._abort === abort) this._abort = null;
+    }
+  }
+
+  async dispose(candidate) {
+    try { await candidate.destroy?.(); } catch { /* A retired worker cannot invalidate the active document. */ }
+  }
+
+  navigate(change) {
+    const epoch = this.epoch;
+    return this.enqueue(async () => {
+      if (!this.active || epoch !== this.epoch) return false;
+      try {
+        const before = this.getView();
+        const view = { ...before, ...(typeof change === 'function' ? change(before) : change) };
+        const candidate = await this.prepare(this.active.bytes, view, this.active);
+        if (epoch !== this.epoch) return false;
+        this.commit(candidate, view);
+        this.active = { ...candidate, bytes: this.active.bytes };
+        // Navigating the retained document must not hide a failed-reload warning.
+        return true;
+      } catch (error) {
+        this.report(`Could not display this page: ${error.message}`);
+        return false;
+      }
+    });
+  }
+}
+
+/** One tick at a time; the DOM layer owns the one-second timer. */
+export class AutoRefresh {
+  constructor(controller, metadata, report) {
+    Object.assign(this, { controller, metadata, report });
+    this.enabled = false;
+    this.generation = 0;
+    this.busy = false;
+  }
+
+  setEnabled(enabled) { this.enabled = enabled; this.generation++; }
+
+  async tick() {
+    const c = this.controller;
+    if (!this.enabled || this.busy || c.source?.kind !== 'server') return;
+    const generation = this.generation, epoch = c.epoch, source = c.source;
+    const current = () => this.enabled && generation === this.generation && epoch === c.epoch && source === c.source;
+    this.busy = true;
+    try {
+      const status = await this.metadata();
+      if (!current()) return;
+      if (!status.ready) {
+        this.report('Reload pending: PDF is unavailable or still being written. Keeping the last readable PDF; waiting to retry.');
+      } else if (status.version !== c.version) {
+        await c.reload({ guard: current });
+      }
+    } catch (error) {
+      if (current()) this.report(`Reload failed: ${error.message}. Keeping the last readable PDF; waiting to retry.`);
+    } finally { this.busy = false; }
+  }
+}
