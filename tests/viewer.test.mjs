@@ -6,6 +6,7 @@ import fs from 'node:fs';
 const readyAPI = fs.readFileSync(new URL('../viewer.mjs', import.meta.url), 'utf8').includes('export function createViewer');
 let createViewer;
 if (readyAPI) ({ createViewer } = await import('../viewer.mjs'));
+const flush = () => new Promise(resolve => setImmediate(resolve));
 const bytes = (body = 'good') => new TextEncoder().encode(`%PDF-1.7\n${body}\n%%EOF\n`);
 const file = (body = 'good') => ({ name: 'test.pdf', type: 'application/pdf', arrayBuffer: async () => bytes(body).buffer });
 const deferred = () => {
@@ -35,7 +36,13 @@ class Element {
     const event = { target: this, defaultPrevented: false, preventDefaultCalls: 0,
       preventDefault() { this.defaultPrevented = true; this.preventDefaultCalls++; },
       ...properties };
-    const finished = Promise.all((this.listeners[name] || []).map(fn => fn(event)));
+    const pending = [];
+    // These page interactions bubble to the stable wrapper.
+    const bubbles = /^(click|mousedown|mousemove|pointerdown|dragover|drop|touch(start|move|end|cancel))$/.test(name);
+    for (let node = this; node; node = bubbles ? node.parentElement : null) {
+      pending.push(...(node.listeners[name] || []).map(fn => fn(event)));
+    }
+    const finished = Promise.all(pending);
     return { event, finished };
   }
   async emit(name, properties) {
@@ -104,14 +111,14 @@ class Element {
 }
 
 function setup({ server = false, picker, metadata, pdfResponse, clipboardError = false, dpr = 2,
-  innerWidth = 1200, configurePDF } = {}) {
+  innerWidth = 1200, configurePDF, renderText, clipboardWrite } = {}) {
   assert.ok(readyAPI, 'browser integration is missing');
   const names = ['fileInput', 'openFile', 'prevPage', 'nextPage', 'zoomSelect', 'unitSelect', 'autoCopy', 'autoRefresh',
     'retainViewport', 'helpBtn', 'helpOverlay', 'canvasContainer', 'canvasWrapper', 'pdfCanvas', 'overlayCanvas',
     'pageIndicator', 'coordinates', 'tooltip', 'reloadStatus', 'copyStatus'];
   const nodes = Object.fromEntries(names.map(id => [id, new Element(id)]));
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  for (const id of ['navigationColumn', 'navigationResize', 'thumbnailsToggle', 'thumbnailsPanel',
+  for (const id of ['modeSelect', 'pageSurface', 'navigationColumn', 'navigationResize', 'thumbnailsToggle', 'thumbnailsPanel',
     'thumbnailsViewport', 'thumbnailsRows', 'thumbnailsStatus', 'bookmarksToggle',
     'bookmarksPanel', 'bookmarksList', 'bookmarksStatus']) {
     if (html.includes(`id="${id}"`)) nodes[id] = new Element(id);
@@ -126,7 +133,9 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
     }
     if (tag === 'select') {
       const markup = html.match(new RegExp(`<select[^>]* id="${id}"[^>]*>([\\s\\S]*?)<\\/select>`))[1];
-      element.options = [...markup.matchAll(/<option value="([^"]+)"/g)].map(match => ({ value: match[1] }));
+      element.options = [...markup.matchAll(/<option value="([^"]+)"([^>]*)>/g)].map(match =>
+        ({ value: match[1], selected: /\bselected\b/.test(match[2]) }));
+      element.value = (element.options.find(option => option.selected) || element.options[0]).value;
     }
   }
   nodes.zoomSelect.value = '1.5'; nodes.unitSelect.value = 'cm';
@@ -137,6 +146,8 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
   const owned = element => Object.assign(element, { ownerDocument: doc });
   [doc.body, ...Object.values(nodes)].forEach(owned);
   doc.body.append(...Object.values(nodes));
+  nodes.canvasWrapper.append(nodes.pdfCanvas, nodes.overlayCanvas, nodes.tooltip);
+  if (nodes.pageSurface) nodes.canvasWrapper.append(nodes.pageSurface);
   nodes.navigationColumn.append(nodes.thumbnailsPanel, nodes.bookmarksPanel);
   nodes.thumbnailsPanel.append(nodes.thumbnailsStatus, nodes.thumbnailsViewport);
   nodes.thumbnailsViewport.append(nodes.thumbnailsRows);
@@ -164,10 +175,23 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
     clearInterval(id) { timers.delete(id); },
     showOpenFilePicker: picker,
   });
-  const copied = [], documents = [], renders = [], pageReads = [], outlineReads = [];
-  const nav = { clipboard: { async writeText(text) { if (clipboardError) throw Error('permission denied'); copied.push(text); } } };
+  const copied = [], documents = [], renders = [], pageReads = [], outlineReads = [], textRequests = [], textCancellations = [];
+  const nav = { clipboard: { async writeText(text) { if (clipboardError) throw Error('permission denied'); copied.push(text); await clipboardWrite?.(); } } };
   const pdfjsLib = { GlobalWorkerOptions: {},
     isValidExplicitDest: destination => destination?.length === 2 && destination[1]?.name === 'Fit',
+    TextLayer: class {
+      constructor({ textContentSource, container, viewport }) {
+        Object.assign(this, { textContentSource, container, viewport });
+      }
+      async render() {
+        const { textContentSource, container } = this;
+        await renderText?.(textContentSource, this.viewport);
+        const span = doc.createElement('span');
+        span.textContent = `${textContentSource.body.trim()} page ${textContentSource.page}`;
+        container.append(span);
+      }
+      cancel() { textCancellations.push(this.textContentSource); }
+    },
     getDocument({ data }) {
     const body = new TextDecoder().decode(data);
     const pdf = { body, destroyed: false, numPages: body.includes('short') ? 1 : 4,
@@ -175,7 +199,12 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
       async getPage(page) {
         if (this.destroyed) throw Error('retired document used');
         pageReads.push({ page, body });
-        return { getViewport: ({ scale }) => ({ width: 300 * scale, height: 400 * scale }),
+        return { getViewport: ({ scale }) => ({ width: 300 * scale, height: 400 * scale, scale, userUnit: 1, rotation: 0 }),
+          streamTextContent() {
+            textRequests.push({ page, body });
+            if (body.includes('bad-text')) throw Error('text extraction failed');
+            return { page, body };
+          },
           render({ canvasContext, viewport, transform }) {
             renders.push({ page, viewport, transform, body });
             return { promise: body.includes('bad-render') ? Promise.reject(Error('render failed')) : Promise.resolve() };
@@ -195,7 +224,12 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
     return pdfResponse ? pdfResponse(response) : response;
   };
   const app = createViewer({ pdfjsLib, doc, win, nav, fetcher });
-  return { app, nodes, doc, win, copied, documents, renders, timers, requests, pageReads, outlineReads,
+  return { app, nodes, doc, win, copied, documents, renders, timers, requests, pageReads, outlineReads, textRequests, textCancellations,
+    async setMode(mode) {
+      assert.ok(nodes.modeSelect, 'mode control is missing');
+      nodes.modeSelect.value = mode;
+      await nodes.modeSelect.emit('change');
+    },
     setServer(next, v) { body = next; version = v; },
     async choose(body = 'local-good') { nodes.fileInput.files = [file(body)]; await nodes.fileInput.emit('change'); },
     pdfRequests() { return requests.filter(request => request.url === '/api/pdf'); },
@@ -207,6 +241,183 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
     },
     key(key, properties = {}) { return doc.emit('keydown', { key, target: doc.activeElement, ...properties }); } };
 }
+
+test('Coordinates is the default and Read shows text without a canvas render or a view reset', async () => {
+  let textViewport;
+  const h = setup({ renderText: (_, viewport) => { textViewport = viewport; }, configurePDF(pdf) {
+    const getPage = pdf.getPage;
+    pdf.getPage = async function (page) {
+      const proxy = await getPage.call(this, page);
+      proxy.getViewport = ({ scale }) => ({ width: 300 * scale, height: 400 * scale, scale, userUnit: 2, rotation: 90 });
+      return proxy;
+    };
+  } });
+  await h.app.ready; await h.choose();
+  assert.equal(h.nodes.modeSelect?.value, 'coordinates');
+  assert.equal(h.textRequests.length, 0);
+  Object.assign(h.win, { scrollX: 80, scrollY: 710 });
+  Object.assign(h.nodes.canvasContainer, { scrollLeft: 31, scrollTop: 280 });
+  h.nodes.unitSelect.value = 'mm';
+  h.nodes.autoCopy.checked = false;
+  await h.nodes.pdfCanvas.emit('mousemove', { clientX: 120, clientY: 238 });
+  assert.equal(h.nodes.tooltip.style.display, 'block');
+  const rendered = h.nodes.pdfCanvas.drawn;
+  await h.setMode('read');
+  await flush();
+  const host = h.nodes.pageSurface;
+  assert.match(host.textContent, /local-good/);
+  assert.equal(textViewport, h.renders.at(-1).viewport);
+  assert.equal(host.firstChild.style['--total-scale-factor'], 3);
+  assert.deepEqual([host.style.left, host.style.top, host.style.width, host.style.height], ['2px', '2px', '450px', '600px']);
+  assert.equal(h.nodes.pdfCanvas.drawn, rendered);
+  assert.equal(h.nodes.tooltip.style.display, 'none');
+  assert.equal(h.nodes.zoomSelect.value, '1.5');
+  assert.equal(h.nodes.unitSelect.value, 'mm');
+  assert.equal(h.nodes.autoCopy.checked, false);
+  assert.deepEqual([h.win.scrollX, h.win.scrollY, h.nodes.canvasContainer.scrollLeft, h.nodes.canvasContainer.scrollTop], [80, 710, 31, 280]);
+  h.nodes.modeSelect.focus();
+  assert.equal((await h.key('PageDown')).defaultPrevented, true);
+  assert.equal(h.nodes.pageIndicator.textContent, 'Page 2 / 4');
+  h.app.dispose();
+});
+
+test('leaving Read cancels delayed text and it cannot reappear', async () => {
+  const waiting = deferred();
+  const h = setup({ renderText: () => waiting.promise });
+  await h.app.ready; await h.choose(); await h.setMode('read');
+  await flush();
+  assert.equal(h.textRequests.length, 1);
+  await h.setMode('coordinates');
+  assert.equal(h.textCancellations.length, 1);
+  waiting.resolve();
+  await flush();
+  assert.equal(h.nodes.pageSurface.textContent, '');
+  h.app.dispose();
+});
+
+test('a successful reload retains Read and shows only the replacement text', async () => {
+  const h = setup({ server: true }); await h.app.ready;
+  await h.setMode('read'); await flush();
+  assert.match(h.nodes.pageSurface.textContent, /server-good/);
+  h.setServer('updated-content', 'v2');
+  await h.key('r'); await flush();
+  assert.equal(h.nodes.modeSelect.value, 'read');
+  assert.match(h.nodes.pageSurface.textContent, /updated-content/);
+  assert.doesNotMatch(h.nodes.pageSurface.textContent, /server-good/);
+  h.app.dispose();
+});
+
+test('Read leaves drag selection native even while Auto-copy is on', async () => {
+  const h = setup(); await h.app.ready; await h.choose();
+  await h.setMode('read'); await flush();
+  const text = h.nodes.pageSurface.firstChild.firstChild;
+  assert.equal((await text.emit('mousedown')).defaultPrevented, false);
+  assert.equal((await text.emit('mousemove', { clientX: 120, clientY: 238 })).defaultPrevented, false);
+  assert.equal((await text.emit('click', { clientX: 120, clientY: 238, shiftKey: true })).defaultPrevented, false);
+  assert.equal((await h.key('c', { ctrlKey: true, target: text })).defaultPrevented, false);
+  assert.equal((await h.key('c', { metaKey: true, target: text })).defaultPrevented, false);
+  assert.deepEqual(h.copied, []);
+  await h.setMode('coordinates');
+  await h.nodes.pdfCanvas.emit('click', { clientX: 120, clientY: 238 });
+  await h.nodes.pdfCanvas.emit('click', { clientX: 120, clientY: 238, shiftKey: true });
+  assert.deepEqual(h.copied, ['(2.54cm,5.08cm)', '2.54cm,5.08cm']);
+  h.app.dispose();
+});
+
+test('optional text errors preserve the displayed canvas and reload warning', async () => {
+  const h = setup(); await h.app.ready; await h.choose('bad-text'); await h.key('r');
+  const canvas = h.nodes.pdfCanvas.drawn, warning = h.nodes.reloadStatus.textContent;
+  await h.setMode('read'); await flush();
+  assert.equal(h.nodes.pdfCanvas.drawn, canvas);
+  assert.match(warning, /Choose or drop/);
+  assert.equal(h.nodes.reloadStatus.textContent, warning);
+  assert.equal(h.nodes.pageSurface.textContent, '');
+  await h.choose('has-text'); await flush();
+  assert.match(h.nodes.pageSurface.textContent, /has-text/);
+  h.app.dispose();
+});
+
+test('late text from an older page cannot replace the active page text', async () => {
+  const waiting = deferred();
+  const h = setup({ renderText: ({ page }) => page === 1 ? waiting.promise : undefined });
+  await h.app.ready; await h.choose(); await h.setMode('read');
+  await flush();
+  await h.key('n'); await flush();
+  assert.match(h.nodes.pageSurface.textContent, /page 2/);
+  waiting.resolve();
+  await flush();
+  assert.doesNotMatch(h.nodes.pageSurface.textContent, /page 1/);
+  assert.match(h.nodes.pageSurface.textContent, /page 2/);
+  h.app.dispose();
+});
+
+test('a failed reload preserves the previous working text layer and warning', async () => {
+  const h = setup({ server: true }); await h.app.ready; await h.setMode('read'); await flush();
+  const text = h.nodes.pageSurface.firstChild;
+  h.setServer('bad-render', 'v2'); await h.key('r'); await flush();
+  assert.equal(h.nodes.pageSurface.firstChild, text);
+  assert.match(h.nodes.pageSurface.textContent, /server-good/);
+  assert.match(h.nodes.reloadStatus.textContent, /Reload failed/);
+  h.app.dispose();
+});
+
+test('dispose retires pending text and prevents late publication', async () => {
+  const waiting = deferred();
+  const h = setup({ renderText: () => waiting.promise });
+  await h.app.ready; await h.choose(); await h.setMode('read'); await flush();
+  h.app.dispose();
+  assert.equal(h.textCancellations.length, 1);
+  waiting.resolve();
+  await flush();
+  assert.equal(h.nodes.pageSurface.textContent, '');
+});
+
+test('in-flight coordinate copy feedback cannot cover text after entering Read', async () => {
+  const waiting = deferred();
+  const h = setup({ clipboardWrite: () => waiting.promise });
+  await h.app.ready; await h.choose();
+  const click = h.nodes.pdfCanvas.emit('click', { clientX: 120, clientY: 238 });
+  await h.setMode('read');
+  waiting.resolve();
+  await click;
+  assert.equal(h.nodes.tooltip.style.display, 'none');
+  assert.doesNotMatch(h.nodes.tooltip.textContent, /Copied/);
+  h.app.dispose();
+});
+
+test('Read leaves a one-finger pan native and preserves two-finger viewer zoom', async () => {
+  const h = setup(); await h.app.ready; await h.choose(); await h.setMode('read'); await flush();
+  const text = h.nodes.pageSurface.firstChild.firstChild;
+  const finger = clientX => ({ clientX, clientY: 40 });
+  assert.equal((await text.emit('touchstart', { touches: [finger(25)] })).defaultPrevented, false);
+  assert.equal((await text.emit('touchmove', { touches: [finger(140)] })).defaultPrevented, false);
+  assert.equal((await text.emit('touchend', { touches: [], changedTouches: [finger(140)] })).defaultPrevented, false);
+  assert.equal(h.nodes.pageIndicator.textContent, 'Page 1 / 4');
+  await text.emit('touchstart', { touches: [finger(10), finger(60)] });
+  const pinch = await text.emit('touchmove', { touches: [finger(10), finger(110)] });
+  assert.equal(pinch.defaultPrevented, true);
+  assert.equal(h.nodes.zoomSelect.value, '1.5', 'keep the gesture target connected until release');
+  await text.emit('touchend', { touches: [finger(110)], changedTouches: [finger(10)] });
+  await text.emit('touchend', { touches: [], changedTouches: [finger(110)] });
+  assert.equal(h.nodes.zoomSelect.value, '3.0');
+  assert.equal((await h.nodes.canvasWrapper.emit('click', { clientX: 120, clientY: 238 })).defaultPrevented, true);
+  assert.deepEqual(h.copied, []);
+  h.app.dispose();
+});
+
+test('Read allows native text dragging and opens a file dropped on text', async () => {
+  const h = setup(); await h.app.ready; await h.choose(); await h.setMode('read'); await flush();
+  const text = h.nodes.pageSurface.firstChild.firstChild;
+  const stringTransfer = { types: ['text/plain'], items: [{ kind: 'string' }], files: [] };
+  assert.equal((await text.emit('dragover', { dataTransfer: stringTransfer })).defaultPrevented, false);
+  assert.equal((await text.emit('drop', { dataTransfer: stringTransfer })).defaultPrevented, false);
+  const dataTransfer = { types: ['Files'], items: [{ kind: 'file' }], files: [file('dropped-in-read')] };
+  assert.equal((await text.emit('dragover', { dataTransfer })).defaultPrevented, true);
+  assert.equal((await text.emit('drop', { dataTransfer })).defaultPrevented, true);
+  await flush();
+  assert.match(h.nodes.pageSurface.textContent, /dropped-in-read/);
+  h.app.dispose();
+});
 
 test('click uses its own position; Shift bypasses auto-copy and removes parentheses', async () => {
   const h = setup(); await h.app.ready; await h.choose();
@@ -896,7 +1107,7 @@ test('panel toggles start closed, bind lazily, and share a resizable left column
   await thumbnailsToggle.emit('click');
   await h.choose();
   await settlePanels();
-  assert.equal(h.pageReads.length, 2, 'only main staging requested a page');
+  assert.equal(h.pageReads.length, 1, 'only main staging requested a page');
   assert.deepEqual(h.outlineReads, []);
   await thumbnailsToggle.emit('click');
   await bookmarksToggle.emit('click');

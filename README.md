@@ -54,10 +54,12 @@ rather than opening `index.html` through `file://`.
 | Open PDF | Choose File, drag/drop, or supply a filename to `run.sh` |
 | Re-read current PDF | **R**, without Ctrl/Alt/Shift/Command |
 | Automatic refresh | **Auto-refresh** checkbox, on by default for a server PDF |
-| Previous/next page | Buttons, **P/N**, **Page Up/Page Down**, **Ctrl+Left/Right**, or a one-finger horizontal swipe |
+| Previous/next page | Buttons, **P/N**, **Page Up/Page Down**, **Ctrl+Left/Right**, or a one-finger horizontal swipe in Coordinates |
 | First/last page | **Home/End** |
 | Browse page previews or bookmarks | **Thumbnails** or **Bookmarks**, then choose a page with a click, **Enter**, or **Space** |
 | Resize navigation column | Drag the divider, or focus it and use **Left/Right** |
+| Page interaction | **Mode** dropdown. **Coordinates** (default) measures positions. **Read** enables text selection. |
+| Copy PDF text | In **Read**, drag across text or long-press and adjust selection handles, then use the browser’s Copy command |
 | Zoom | Dropdown, **+ / -**, or two-finger pinch |
 | Coordinate units | **Units** dropdown: **cm** (default), **mm**, **in** |
 | Move crosshair | Mouse, or **Alt+Arrow** in one CSS-pixel increments |
@@ -85,6 +87,16 @@ PDF actions appear as labels. Open panels stay open when a PDF is reloaded or
 replaced. A newer page choice takes precedence over a bookmark that is still
 resolving. If a focused row is removed, focus moves to the panel. Closing the
 focused panel returns focus to its toolbar button.
+
+Mode changes preserve the current page, zoom, scroll position, units, and
+Auto-copy setting. The chosen mode also survives reloads and opening another
+file. In Read, pan with one finger and use two fingers to pinch. The viewer
+applies the Read pinch zoom when both fingers lift.
+
+Read selects embedded text from the displayed page in PDF text order. Layouts
+such as multiple columns may extract in a different order from how they look.
+Image-only pages still display and can be measured in Coordinates. Read
+selection applies to one page at a time and uses the PDF's existing text.
 
 All coordinate values have two decimal places and a unit suffix. A normal click
 copies `(2.54cm,5.08cm)`; Shift+click copies `2.54cm,5.08cm`. In inches, those
@@ -164,6 +176,7 @@ the old and candidate documents and their rendered pages.
 - `viewer-core.mjs`: coordinate formatting, source readers, serialized replacement,
   and automatic-refresh control.
 - `viewer-panels.mjs`: resizable thumbnail and bookmark panels for the displayed PDF.
+- `viewer-page-surface.mjs`: selectable text bound to the displayed PDF page.
 - `run.sh`, `server.py`, `file_snapshot.py`: launcher, fixed-source HTTP server,
   and passive readiness/snapshot handling.
 - `pdfjs/`: vendored PDF.js assets; keep the library and worker versions matched.
@@ -177,6 +190,7 @@ sh -n run.sh
 node --check viewer.mjs
 node --check viewer-core.mjs
 node --check viewer-panels.mjs
+node --check viewer-page-surface.mjs
 python3 -m py_compile server.py file_snapshot.py
 ```
 

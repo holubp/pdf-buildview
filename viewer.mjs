@@ -2,6 +2,7 @@
 import { AutoRefresh, ReloadController, fileSource, serverSource,
   formatCoordinates, isEditable, isReloadKey } from './viewer-core.mjs';
 import { createNavigationPanels } from './viewer-panels.mjs';
+import { createPageSurface } from './viewer-page-surface.mjs';
 
 const nonTextInputs = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image',
   'radio', 'range', 'reset', 'submit']);
@@ -20,6 +21,10 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   const fileInput = el('fileInput'), zoomSelect = el('zoomSelect'), unitSelect = el('unitSelect');
   const canvas = el('pdfCanvas'), overlay = el('overlayCanvas'), wrapper = el('canvasWrapper');
   const container = el('canvasContainer'), tooltip = el('tooltip'), help = el('helpOverlay');
+  const modeSelect = el('modeSelect'), surfaceHost = el('pageSurface');
+  const surface = createPageSurface({ doc, pdfjsLib, host: surfaceHost });
+  let mode = 'coordinates', viewGeneration = 0;
+  modeSelect.value = mode;
   const autoRefresh = el('autoRefresh');
   const DPR = win.devicePixelRatio || 1;
   const zoomSteps = Array.from(zoomSelect.options).map(option => Number(option.value));
@@ -47,14 +52,14 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
         pdf = await task.promise;
       }
       const num = Math.min(Math.max(1, view.page), pdf.numPages);
-      const viewport = (await pdf.getPage(num)).getViewport({ scale: view.scale });
+      const pdfPage = await pdf.getPage(num);
+      const viewport = pdfPage.getViewport({ scale: view.scale });
       const stage = doc.createElement('canvas');
       stage.width = Math.round(viewport.width * DPR);
       stage.height = Math.round(viewport.height * DPR);
-      const pdfPage = await pdf.getPage(num);
       await pdfPage.render({ canvasContext: stage.getContext('2d'), viewport,
         transform: [DPR, 0, 0, DPR, 0, 0] }).promise;
-      return { doc: pdf, canvas: stage, page: num, scale: view.scale,
+      return { doc: pdf, pdfPage, viewport, canvas: stage, page: num, scale: view.scale,
         width: viewport.width, height: viewport.height,
         destroy: existing?.destroy || (() => task.destroy()) };
     } catch (error) {
@@ -78,6 +83,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
 
   function commit(candidate, view) {
     // No visible canvas is resized/cleared until staging has rendered successfully.
+    viewGeneration++;
     page = candidate.page; scale = candidate.scale;
     cssWidth = candidate.width; cssHeight = candidate.height;
     for (const target of [canvas, overlay]) {
@@ -87,7 +93,11 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     canvas.getContext('2d').drawImage(candidate.canvas, 0, 0);
     wrapper.style.width = `${cssWidth + canvas.clientLeft * 2}px`;
     wrapper.style.height = `${cssHeight + canvas.clientTop * 2}px`;
-    overlay.style.left = `${canvas.clientLeft}px`; overlay.style.top = `${canvas.clientTop}px`;
+    overlay.style.left = surfaceHost.style.left = `${canvas.clientLeft}px`;
+    overlay.style.top = surfaceHost.style.top = `${canvas.clientTop}px`;
+    surfaceHost.style.width = `${cssWidth}px`;
+    surfaceHost.style.height = `${cssHeight}px`;
+    surface.setPage({ pdf: candidate.doc, pdfPage: candidate.pdfPage, viewport: candidate.viewport });
     syncZoom();
     el('pageIndicator').textContent = `Page ${page} / ${candidate.doc.numPages}`;
     if (hasCrosshair) updateOverlays(lastX, lastY);
@@ -138,7 +148,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   const interval = win.setInterval(() => poll.tick(), 1000);
 
   function updateOverlays(x, y) {
-    if (!controller.active) return;
+    if (!controller.active || mode !== 'coordinates') return;
     lastX = Math.max(0, Math.min(x, cssWidth)); lastY = Math.max(0, Math.min(y, cssHeight));
     hasCrosshair = true;
     win.clearTimeout(copyTimeout);
@@ -165,20 +175,41 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     const rect = canvas.getBoundingClientRect();
     return [event.clientX - rect.left - canvas.clientLeft, event.clientY - rect.top - canvas.clientTop];
   }
-  listen(canvas, 'mousemove', event => updateOverlays(...eventPoint(event)));
-  listen(canvas, 'mouseleave', clearOverlays);
+  listen(wrapper, 'mousemove', event => updateOverlays(...eventPoint(event)));
+  listen(wrapper, 'mouseleave', clearOverlays);
+  listen(modeSelect, 'change', () => {
+    const nextMode = modeSelect.value;
+    if (nextMode === mode) return;
+    mode = nextMode;
+    viewGeneration++;
+    wrapper.setAttribute('data-mode', mode);
+    win.clearTimeout(copyTimeout);
+    clearOverlays();
+    el('coordinates').textContent = mode === 'coordinates' ? 'Coordinates: (hover on PDF)' : '';
+    el('copyStatus').textContent = '';
+    surface.setMode(mode);
+  });
   listen(unitSelect, 'change', () => { if (hasCrosshair) updateOverlays(lastX, lastY); });
-  listen(canvas, 'click', async event => {
-    if (!controller.active) return;
+  listen(wrapper, 'click', async event => {
+    if (suppressPinchClick && event.detail !== 0) {
+      suppressPinchClick = false;
+      event.preventDefault();
+      return;
+    }
+    if (!controller.active || mode !== 'coordinates') return;
     updateOverlays(...eventPoint(event));
     if (!event.shiftKey && !el('autoCopy').checked) return;
     const text = formatCoordinates(lastX, lastY, scale, unitSelect.value, !event.shiftKey);
+    const generation = viewGeneration;
+    const stillCurrent = () => !disposed && viewGeneration === generation;
     try {
       await nav.clipboard.writeText(text);
+      if (!stillCurrent()) return;
       el('copyStatus').textContent = '';
       tooltip.textContent = `Copied: ${text}`;
       copyTimeout = win.setTimeout(() => { tooltip.style.display = 'none'; }, 1200);
     } catch (error) {
+      if (!stillCurrent()) return;
       el('copyStatus').textContent = `Copy failed: ${error.message}. Check browser clipboard permissions.`;
     }
   });
@@ -205,8 +236,11 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     fileInput.value = ''; // Choosing the same pathname again must trigger change.
     if (file) await selectFile(fileSource(file), ++selectionIntent);
   });
-  listen(canvas, 'dragover', event => event.preventDefault());
-  listen(canvas, 'drop', async event => {
+  const hasFiles = transfer => transfer && (transfer.files?.length ||
+    Array.from(transfer.types || []).includes('Files') || Array.from(transfer.items || []).some(item => item.kind === 'file'));
+  listen(wrapper, 'dragover', event => { if (hasFiles(event.dataTransfer)) event.preventDefault(); });
+  listen(wrapper, 'drop', async event => {
+    if (!hasFiles(event.dataTransfer)) return;
     event.preventDefault();
     const intent = ++selectionIntent;
     const file = event.dataTransfer.files?.[0];
@@ -258,7 +292,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       help.style.display = 'flex'; event.preventDefault(); return;
     }
     if (!controller.active) return;
-    if (event.altKey && !event.ctrlKey && !event.shiftKey && event.key.startsWith('Arrow')) {
+    if (mode === 'coordinates' && event.altKey && !event.ctrlKey && !event.shiftKey && event.key.startsWith('Arrow')) {
       const [dx, dy] = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[event.key] || [0, 0];
       updateOverlays(lastX + dx, lastY + dy); event.preventDefault(); return;
     }
@@ -272,31 +306,61 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     if (['+', '=', '-'].includes(event.key)) { event.preventDefault(); return zoom(event.key === '-' ? -1 : 1); }
   });
 
-  let touchX = null, touchDistance = null, pinching = false;
+  let touchX = null, touchDistance = null, pinching = false, touchMode, touchView, pinchScale;
+  let suppressPinchClick = false;
   const distance = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
-  listen(canvas, 'touchstart', event => {
-    if (event.touches.length === 1) { touchX = event.touches[0].clientX; pinching = false; }
-    else if (event.touches.length === 2) { touchDistance = distance(event.touches); pinching = true; touchX = null; }
-  });
-  listen(canvas, 'touchmove', event => {
-    if (!controller.active || event.touches.length !== 2 || !touchDistance) return;
-    const next = distance(event.touches), ratio = next / touchDistance;
-    if (ratio > 1.1 || ratio < .9) {
-      touchDistance = next;
+  const scaledZoom = (scale, ratio) => Math.max(.1, Math.min(12, scale * ratio));
+  const resetTouch = () => { touchX = touchDistance = null; pinching = false; };
+  listen(wrapper, 'pointerdown', () => { if (!pinching) suppressPinchClick = false; });
+  listen(wrapper, 'touchstart', event => {
+    if (event.touches.length === 1) {
+      resetTouch();
+      suppressPinchClick = false;
+      touchMode = mode;
+      touchView = viewGeneration;
+      if (mode === 'coordinates') touchX = event.touches[0].clientX;
+    } else if (event.touches.length === 2 && controller.active) {
+      touchMode = mode;
+      touchView = viewGeneration;
+      touchDistance = distance(event.touches);
+      pinchScale = scale;
+      pinching = suppressPinchClick = true;
+      touchX = null;
       event.preventDefault();
-      return navigate(view => ({ scale: Math.max(.1, Math.min(12, view.scale * ratio)) }));
     }
   }, { passive: false });
-  listen(canvas, 'touchend', event => {
+  listen(wrapper, 'touchmove', event => {
+    if (!pinching || !controller.active || event.touches.length !== 2 || touchMode !== mode) return;
+    if (mode === 'read' && touchView !== viewGeneration) return;
+    event.preventDefault();
+    const next = distance(event.touches);
+    if (!next || !touchDistance) { touchDistance = next; return; }
+    const ratio = next / touchDistance;
+    if (ratio <= 1.1 && ratio >= .9) return;
+    touchDistance = next;
+    if (mode === 'coordinates') return navigate(view => ({ scale: scaledZoom(view.scale, ratio) }));
+    // A touch keeps its initial text span as its event target. Commit after both
+    // fingers lift so replacing that span cannot interrupt the pinch.
+    pinchScale = scaledZoom(pinchScale, ratio);
+  }, { passive: false });
+  listen(wrapper, 'touchend', event => {
     let result;
-    if (controller.active && !pinching && touchX !== null && event.changedTouches.length === 1) {
+    if (pinching) {
+      event.preventDefault();
+      if (!event.touches.length && mode === 'read' && touchMode === mode &&
+          touchView === viewGeneration && pinchScale !== scale) {
+        const generation = viewGeneration;
+        result = controller.navigate({ scale: pinchScale }, { guard: () => viewGeneration === generation });
+      }
+    } else if (controller.active && mode === 'coordinates' && touchMode === mode && touchView === viewGeneration &&
+               touchX !== null && event.changedTouches.length === 1) {
       const delta = event.changedTouches[0].clientX - touchX;
       if (Math.abs(delta) > 50) result = turnPage(delta > 0 ? -1 : 1);
     }
-    if (!event.touches?.length) { touchX = touchDistance = null; pinching = false; }
+    if (!event.touches.length) resetTouch();
     return result;
-  });
-  listen(canvas, 'touchcancel', () => { touchX = touchDistance = null; pinching = false; });
+  }, { passive: false });
+  listen(wrapper, 'touchcancel', resetTouch);
 
   // Ordinary static hosting has no /api/source; discovery failure is harmless.
   const initialIntent = selectionIntent;
@@ -333,6 +397,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       syncAutoRefresh(); win.clearInterval(interval); win.clearTimeout(copyTimeout);
       for (const remove of listeners) remove();
       controller.epoch++; controller._abort?.abort();
+      surface.dispose();
       panels.dispose();
       if (controller.active) void controller.dispose(controller.active);
     } };

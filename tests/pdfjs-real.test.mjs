@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, unlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { makePdf } from './fixtures/interaction-pdf.mjs';
 
 // This suite uses no matrix operations or canvas rendering. The browser library
 // constructs an unused identity matrix during import; Node has no DOMMatrix.
@@ -11,35 +12,26 @@ globalThis.DOMMatrix ||= class DOMMatrix {};
 const pdfjs = await import('../pdfjs/pdf.mjs');
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('../pdfjs/pdf.worker.mjs', import.meta.url).href;
 
-function makePdf() {
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R /Outlines 7 0 R /Names << /Dests 10 0 R >> >>',
-    '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Contents 5 0 R >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << >> /Contents 6 0 R >>',
-    '<< /Length 0 >>\nstream\n\nendstream',
-    '<< /Length 0 >>\nstream\n\nendstream',
-    '<< /Type /Outlines /First 8 0 R /Last 8 0 R /Count 2 >>',
-    '<< /Title (<First>) /Parent 7 0 R /First 9 0 R /Last 9 0 R /Count 1 /Dest [3 0 R /Fit] >>',
-    '<< /Title (Second) /Parent 8 0 R /Dest (secondPage) >>',
-    '<< /Names [(secondPage) [1 /Fit]] >>',
-  ];
-  let data = '%PDF-1.7\n';
-  const offsets = [0];
-  objects.forEach((body, i) => { offsets.push(Buffer.byteLength(data)); data += `${i + 1} 0 obj\n${body}\nendobj\n`; });
-  const xref = Buffer.byteLength(data);
-  data += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (const offset of offsets.slice(1)) data += `${String(offset).padStart(10, '0')} 00000 n \n`;
-  data += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return new Uint8Array(Buffer.from(data));
-}
+test('real PDF.js returns the known page text in order and an empty textless page', async () => {
+  const task = pdfjs.getDocument({ data: makePdf(), stopAtErrors: true, useSystemFonts: true });
+  try {
+    const doc = await task.promise;
+    const first = await doc.getPage(1);
+    const lines = (await first.getTextContent()).items.filter(item => item.str);
+    assert.deepEqual(lines.map(item => item.str), ['First line of text.', 'Second line of text.']);
+    assert.equal(lines[0].hasEOL, true);
+    assert.deepEqual((await (await doc.getPage(2)).getTextContent()).items, []);
+  } finally {
+    await task.destroy();
+  }
+});
 
 test('real PDF.js retains the whole PDF after disk deletion and rejects a corrupt replacement', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pdfjs-real-'));
   let task, candidate;
   try {
     const path = join(directory, 'snapshot.pdf');
-    await writeFile(path, makePdf());
+    await writeFile(path, makePdf({ withText: false }));
     const snapshot = new Uint8Array(await readFile(path));
     task = pdfjs.getDocument({ data: snapshot.slice(), stopAtErrors: true });
     const doc = await task.promise;

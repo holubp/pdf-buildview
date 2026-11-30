@@ -12,7 +12,8 @@ from file_snapshot import PDFSource, NotReady
 ROOT = Path(__file__).resolve().parent
 ASSETS = {'/': 'index.html', '/index.html': 'index.html',
           '/viewer.mjs': 'viewer.mjs', '/viewer-core.mjs': 'viewer-core.mjs',
-          '/viewer-panels.mjs': 'viewer-panels.mjs'}
+          '/viewer-panels.mjs': 'viewer-panels.mjs',
+          '/viewer-page-surface.mjs': 'viewer-page-surface.mjs'}
 for name in ('pdf.mjs', 'pdf.worker.mjs', 'pdf.sandbox.mjs'):
     ASSETS['/pdfjs/' + name] = 'pdfjs/' + name
 
