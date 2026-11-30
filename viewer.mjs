@@ -22,8 +22,9 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   const canvas = el('pdfCanvas'), overlay = el('overlayCanvas'), wrapper = el('canvasWrapper');
   const container = el('canvasContainer'), tooltip = el('tooltip'), help = el('helpOverlay');
   const modeSelect = el('modeSelect'), surfaceHost = el('pageSurface');
+  const coordinates = el('coordinates'), copyStatus = el('copyStatus');
   const surface = createPageSurface({ doc, pdfjsLib, host: surfaceHost });
-  let mode = 'coordinates', viewGeneration = 0;
+  let mode = 'coordinates', viewGeneration = 0, coordinatePinch;
   modeSelect.value = mode;
   const autoRefresh = el('autoRefresh');
   const DPR = win.devicePixelRatio || 1;
@@ -84,6 +85,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   function commit(candidate, view) {
     // No visible canvas is resized/cleared until staging has rendered successfully.
     viewGeneration++;
+    if (view.coordinatePinch) view.coordinatePinch.generation = viewGeneration;
     page = candidate.page; scale = candidate.scale;
     cssWidth = candidate.width; cssHeight = candidate.height;
     for (const target of [canvas, overlay]) {
@@ -153,7 +155,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     hasCrosshair = true;
     win.clearTimeout(copyTimeout);
     const text = formatCoordinates(lastX, lastY, scale, unitSelect.value);
-    el('coordinates').textContent = `Coordinates: ${text}`;
+    coordinates.textContent = `Coordinates: ${text}`;
     tooltip.textContent = text; tooltip.style.display = 'block';
     tooltip.style.left = `${lastX + canvas.clientLeft + 8}px`;
     tooltip.style.top = `${lastY + canvas.clientTop + 8}px`;
@@ -185,8 +187,8 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     wrapper.setAttribute('data-mode', mode);
     win.clearTimeout(copyTimeout);
     clearOverlays();
-    el('coordinates').textContent = mode === 'coordinates' ? 'Coordinates: (hover on PDF)' : '';
-    el('copyStatus').textContent = '';
+    // Keep both feedback rows in flow so a mode switch cannot clamp scroll.
+    coordinates.style.visibility = copyStatus.style.visibility = mode === 'read' ? 'hidden' : '';
     surface.setMode(mode);
   });
   listen(unitSelect, 'change', () => { if (hasCrosshair) updateOverlays(lastX, lastY); });
@@ -205,12 +207,12 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     try {
       await nav.clipboard.writeText(text);
       if (!stillCurrent()) return;
-      el('copyStatus').textContent = '';
+      copyStatus.textContent = '';
       tooltip.textContent = `Copied: ${text}`;
       copyTimeout = win.setTimeout(() => { tooltip.style.display = 'none'; }, 1200);
     } catch (error) {
       if (!stillCurrent()) return;
-      el('copyStatus').textContent = `Copy failed: ${error.message}. Check browser clipboard permissions.`;
+      copyStatus.textContent = `Copy failed: ${error.message}. Check browser clipboard permissions.`;
     }
   });
 
@@ -315,6 +317,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   listen(wrapper, 'touchstart', event => {
     if (event.touches.length === 1) {
       resetTouch();
+      coordinatePinch = null;
       suppressPinchClick = false;
       touchMode = mode;
       touchView = viewGeneration;
@@ -324,6 +327,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       touchView = viewGeneration;
       touchDistance = distance(event.touches);
       pinchScale = scale;
+      coordinatePinch = mode === 'coordinates' ? { generation: viewGeneration } : null;
       pinching = suppressPinchClick = true;
       touchX = null;
       event.preventDefault();
@@ -331,14 +335,21 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   }, { passive: false });
   listen(wrapper, 'touchmove', event => {
     if (!pinching || !controller.active || event.touches.length !== 2 || touchMode !== mode) return;
-    if (mode === 'read' && touchView !== viewGeneration) return;
+    const gesture = coordinatePinch;
+    const stillCurrent = () => !disposed && coordinatePinch === gesture &&
+      (gesture?.generation ?? touchView) === viewGeneration;
+    if (!stillCurrent()) return;
     event.preventDefault();
     const next = distance(event.touches);
     if (!next || !touchDistance) { touchDistance = next; return; }
     const ratio = next / touchDistance;
     if (ratio <= 1.1 && ratio >= .9) return;
     touchDistance = next;
-    if (mode === 'coordinates') return navigate(view => ({ scale: scaledZoom(view.scale, ratio) }));
+    if (gesture) {
+      // A queued zoom can advance its own gesture only after a successful commit.
+      return controller.navigate(view => ({ scale: scaledZoom(view.scale, ratio), coordinatePinch: gesture }),
+        { guard: stillCurrent });
+    }
     // A touch keeps its initial text span as its event target. Commit after both
     // fingers lift so replacing that span cannot interrupt the pinch.
     pinchScale = scaledZoom(pinchScale, ratio);
@@ -360,7 +371,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     if (!event.touches.length) resetTouch();
     return result;
   }, { passive: false });
-  listen(wrapper, 'touchcancel', resetTouch);
+  listen(wrapper, 'touchcancel', () => { coordinatePinch = null; resetTouch(); });
 
   // Ordinary static hosting has no /api/source; discovery failure is harmless.
   const initialIntent = selectionIntent;

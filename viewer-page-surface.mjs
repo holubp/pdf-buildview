@@ -2,17 +2,54 @@
 export function createPageSurface({ doc, pdfjsLib, host }) {
   let page = null, mode = 'coordinates', current = null;
 
+  function constrainSelection() {
+    const container = current?.container;
+    const selection = doc.getSelection?.();
+    if (!container?.isConnected || !container.childNodes.length || !selection?.rangeCount ||
+        selection.isCollapsed) return;
+    const last = container.childNodes.length;
+    if (selection.rangeCount > 1) {
+      // Firefox can hold several disjoint ranges. Leave chrome-only selections alone.
+      const ranges = Array.from({ length: selection.rangeCount }, (_, index) => {
+        const range = selection.getRangeAt(index);
+        return { range, includesText: range.intersectsNode(container) };
+      });
+      if (!ranges.some(({ includesText }) => includesText)) return;
+      for (const { range, includesText } of ranges) {
+        if (!includesText) {
+          selection.removeRange(range);
+          continue;
+        }
+        if (!container.contains(range.startContainer)) range.setStart(container, 0);
+        if (!container.contains(range.endContainer)) range.setEnd(container, last);
+      }
+      return;
+    }
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+    const anchorInside = container.contains(anchorNode), focusInside = container.contains(focusNode);
+    if (anchorInside && focusInside) return;
+    const range = selection.getRangeAt(0);
+    if (!anchorInside && !focusInside && !range.intersectsNode(container)) return;
+    const forwards = range.startContainer === anchorNode && range.startOffset === anchorOffset;
+    const start = forwards ? 0 : last, end = forwards ? last : 0;
+    if (anchorInside) selection.extend(container, end);
+    else selection.setBaseAndExtent(container, start, focusInside ? focusNode : container,
+      focusInside ? focusOffset : end);
+  }
+
+  doc.addEventListener('selectionchange', constrainSelection);
+  // Constrain again in case Copy arrives before a scheduled selectionchange.
+  doc.addEventListener('copy', constrainSelection);
+
   function retire() {
     const previous = current;
     current = null;
     if (!previous) return;
     const selection = doc.getSelection?.();
     if (previous.container?.isConnected && selection && !selection.isCollapsed) {
-      for (let i = 0; i < selection.rangeCount; i++) {
-        if (selection.getRangeAt(i).intersectsNode(previous.container)) {
-          selection.removeAllRanges();
-          break;
-        }
+      for (let i = selection.rangeCount - 1; i >= 0; i--) {
+        const range = selection.getRangeAt(i);
+        if (range.intersectsNode(previous.container)) selection.removeRange(range);
       }
     }
     previous.container?.remove();
@@ -53,6 +90,11 @@ export function createPageSurface({ doc, pdfjsLib, host }) {
       mode = nextMode;
       publish();
     },
-    dispose() { page = null; retire(); },
+    dispose() {
+      doc.removeEventListener('selectionchange', constrainSelection);
+      doc.removeEventListener('copy', constrainSelection);
+      page = null;
+      retire();
+    },
   };
 }

@@ -59,6 +59,7 @@ class Element {
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   removeAttribute(name) { this.attributes.delete(name); }
   get firstChild() { return this.children[0] ?? null; }
+  get childNodes() { return this.children; }
   get isConnected() {
     return this === this.ownerDocument?.body || Boolean(this.parentElement?.isConnected);
   }
@@ -281,6 +282,75 @@ test('Coordinates is the default and Read shows text without a canvas render or 
   h.app.dispose();
 });
 
+test('mode changes hide coordinate feedback without removing its layout space', async () => {
+  const h = setup({ clipboardError: true }); await h.app.ready; await h.choose();
+  await h.nodes.pdfCanvas.emit('click', { clientX: 120, clientY: 238 });
+  const { coordinates, copyStatus } = h.nodes;
+  const original = [coordinates.textContent, copyStatus.textContent];
+  assert.match(original[0], /2.54cm/);
+  assert.match(original[1], /Copy failed/);
+  await h.setMode('read');
+  assert.deepEqual([coordinates.textContent, copyStatus.textContent], original);
+  assert.deepEqual([coordinates.style.visibility, copyStatus.style.visibility], ['hidden', 'hidden']);
+  await h.setMode('coordinates');
+  assert.deepEqual([coordinates.textContent, copyStatus.textContent], original);
+  assert.deepEqual([coordinates.style.visibility, copyStatus.style.visibility], ['', '']);
+  h.app.dispose();
+});
+
+test('native PDF ranges are confined to displayed text without changing independent viewer selections', async () => {
+  const h = setup({ server: true }); await h.app.ready; await h.setMode('read'); await flush();
+  h.setServer('bad-load', 'v2'); await h.key('r');
+  const layer = h.nodes.pageSurface.firstChild, word = layer.firstChild;
+  const warning = h.nodes.reloadStatus, sidebar = h.nodes.bookmarksStatus;
+  const changes = [];
+  const selection = {
+    rangeCount: 1, isCollapsed: false,
+    getRangeAt: () => selection.range,
+    extend(node, offset) { changes.push(['extend', node === layer, offset]); },
+    setBaseAndExtent(anchor, anchorOffset, focus, focusOffset) {
+      changes.push(['setBaseAndExtent', anchor === layer, anchorOffset, focus === word, focusOffset]);
+    },
+  };
+  h.doc.getSelection = () => selection;
+  async function select(anchorNode, focusNode, startContainer, startOffset = 1, event = 'selectionchange') {
+    Object.assign(selection, { anchorNode, anchorOffset: 1, focusNode, focusOffset: 2,
+      range: { startContainer, startOffset, intersectsNode: () => false } });
+    assert.equal((await h.doc.emit(event)).defaultPrevented, false);
+  }
+  await select(word, warning, word);
+  await select(word, sidebar, sidebar, 2);
+  await select(warning, word, word, 2, 'copy');
+  await select(sidebar, warning, sidebar);
+  await select(word, word, word);
+  assert.deepEqual(changes, [
+    ['extend', true, 1],
+    ['extend', true, 0],
+    ['setBaseAndExtent', true, 1, true, 2],
+  ]);
+  assert.deepEqual(h.copied, []);
+  h.app.dispose();
+});
+
+test('Read keeps chrome ranges when the selected page is retired', async () => {
+  const h = setup(); await h.app.ready; await h.choose(); await h.setMode('read'); await flush();
+  const layer = h.nodes.pageSurface.firstChild, word = layer.firstChild;
+  const warning = h.nodes.reloadStatus;
+  const inside = { startContainer: word, endContainer: word, intersectsNode: node => node === layer };
+  const outside = { startContainer: warning, endContainer: warning, intersectsNode: () => false };
+  let ranges = [inside, outside];
+  h.doc.getSelection = () => ({
+    isCollapsed: false, get rangeCount() { return ranges.length; },
+    getRangeAt: index => ranges[index],
+    removeRange: range => { ranges = ranges.filter(candidate => candidate !== range); },
+    removeAllRanges: () => { ranges = []; },
+  });
+  await h.key('n');
+  assert.equal(ranges.length, 1);
+  assert.ok(ranges[0] === outside);
+  h.app.dispose();
+});
+
 test('leaving Read cancels delayed text and it cannot reappear', async () => {
   const waiting = deferred();
   const h = setup({ renderText: () => waiting.promise });
@@ -402,6 +472,39 @@ test('Read leaves a one-finger pan native and preserves two-finger viewer zoom',
   assert.equal(h.nodes.zoomSelect.value, '3.0');
   assert.equal((await h.nodes.canvasWrapper.emit('click', { clientX: 120, clientY: 238 })).defaultPrevented, true);
   assert.deepEqual(h.copied, []);
+  h.app.dispose();
+});
+
+test('a Coordinates pinch can update its own view but cannot zoom a different committed page', async () => {
+  const h = setup(); await h.app.ready; await h.choose();
+  const canvas = h.nodes.pdfCanvas;
+  const touches = end => [{ clientX: 10, clientY: 40 }, { clientX: end, clientY: 40 }];
+  const move = end => canvas.emit('touchmove', { touches: touches(end) });
+  await canvas.emit('touchstart', { touches: touches(60) });
+  await move(110);
+  assert.equal(h.renders.at(-1).viewport.scale, 3);
+  await move(210);
+  assert.equal(h.renders.at(-1).viewport.scale, 6);
+  await h.choose('replacement');
+  const renders = h.renders.length;
+  await move(310);
+  assert.equal(h.renders.length, renders, 'the old gesture cannot zoom the replacement');
+  assert.equal(h.renders.at(-1).viewport.scale, 6);
+  await canvas.emit('touchend', { touches: [] });
+  await canvas.emit('touchstart', { touches: touches(60) });
+  await move(110);
+  assert.equal(h.renders.at(-1).viewport.scale, 12, 'the replacement accepts a fresh pinch');
+  h.app.dispose();
+});
+
+test('queued Coordinates pinch work cannot run after a preceding page turn', async () => {
+  const h = setup(); await h.app.ready; await h.choose();
+  const canvas = h.nodes.pdfCanvas;
+  const touches = end => [{ clientX: 10, clientY: 40 }, { clientX: end, clientY: 40 }];
+  await canvas.emit('touchstart', { touches: touches(60) });
+  await Promise.all([h.key('n'), canvas.emit('touchmove', { touches: touches(110) })]);
+  assert.equal(h.nodes.pageIndicator.textContent, 'Page 2 / 4');
+  assert.equal(h.renders.at(-1).viewport.scale, 1.5);
   h.app.dispose();
 });
 
