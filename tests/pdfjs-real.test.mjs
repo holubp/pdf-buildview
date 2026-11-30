@@ -67,3 +67,54 @@ test('real PDF.js outline destinations resolve through the production page-only 
     await task.destroy();
   }
 });
+
+test('real link annotations resolve named, direct and indirect destinations in rendered CSS pixels', async () => {
+  const task = pdfjs.getDocument({ data: makePdf(), stopAtErrors: true });
+  try {
+    const doc = await task.promise;
+    const first = await doc.getPage(1);
+    const links = await first.getAnnotations({ intent: 'display' });
+    assert.equal(links.length, 5);
+    const { resolvePdfDestination, destinationViewportTarget, annotationRegions } =
+      await import('../viewer-links.mjs');
+    const resolve = dest => resolvePdfDestination(doc, dest, pdfjs.isValidExplicitDest);
+    const viewport = first.getViewport({ scale: 2 });
+    const xyz = await resolve(links[0].dest);
+    assert.equal(xyz.page, 1);
+    assert.deepEqual(destinationViewportTarget(xyz.explicit, viewport, [0, 0]), { left: 60, top: 100 });
+    assert.deepEqual(annotationRegions(links[0], viewport), [
+      { left: 28, top: 64, right: 280, bottom: 94 },
+      { left: 28, top: 108, right: 280, bottom: 146 },
+    ]);
+    const second = await doc.getPage(2);
+    const rotated = second.getViewport({ scale: 2 });
+    assert.equal(rotated.rotation, 90);
+    assert.deepEqual(annotationRegions({ rect: [0, 45, 80, 150] }, rotated),
+      [{ left: 0, top: 0, right: 200, bottom: 100 }]);
+    const line = await resolve(links[1].dest);
+    assert.equal(line.page, 2);
+    assert.deepEqual(destinationViewportTarget(line.explicit, rotated, [0, 0]), { left: 420, top: 0 });
+    assert.deepEqual(destinationViewportTarget(line.explicit, rotated, [150, 80]), { left: 420, top: 80 });
+    for (const type of ['FitV', 'FitBV']) {
+      const vertical = await resolve([1, { name: type }, 80]);
+      assert.deepEqual(destinationViewportTarget(vertical.explicit, rotated, [150, 80]), { left: 150, top: 100 });
+    }
+    const partial = await resolve([1, { name: 'XYZ' }, null, 100, null]);
+    assert.deepEqual(destinationViewportTarget(partial.explicit, rotated, [150, 80]), { left: 100, top: 80 });
+    const unspecified = await resolve([1, { name: 'FitBH' }, null]);
+    assert.deepEqual(destinationViewportTarget(unspecified.explicit, rotated, [150, 80]), { left: 150, top: 80 });
+    const fit = await resolve(links[2].dest);
+    assert.equal(fit.page, 2);
+    assert.deepEqual(destinationViewportTarget(fit.explicit, rotated, [150, 80]), { left: 0, top: 0 });
+    const rect = await resolve(links[3].dest);
+    assert.deepEqual(destinationViewportTarget(rect.explicit, rotated, [0, 0]),
+      { left: 30, top: 10, right: 160, bottom: 160 });
+    assert.equal(await resolve(links[4].dest), null);
+    assert.equal(await resolve([doc.numPages, { name: 'Fit' }]), null);
+    assert.equal(await resolve([0, { name: 'XYZ' }, Infinity, 270, null]), null);
+    assert.equal(await resolve([0, { name: 'FitR' }, 1, 2, 1, 3]), null);
+    assert.equal(await resolve([0, { name: 'FitR' }, 4, 2, 1, 3]), null);
+  } finally {
+    await task.destroy();
+  }
+});

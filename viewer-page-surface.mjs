@@ -1,6 +1,43 @@
-/** Own the optional selectable text for the exact committed page and viewport. */
-export function createPageSurface({ doc, pdfjsLib, host }) {
-  let page = null, mode = 'coordinates', current = null;
+/** Own the optional text and link layers for the exact committed page and viewport. */
+import { annotationRegions } from './viewer-links.mjs';
+
+const CLICK_SLOP = 8;
+const LONG_PRESS_MS = 500;
+// PDF annotation flags: Invisible, Hidden, NoView.
+const NON_DISPLAY_FLAGS = 1 | 2 | 32;
+
+export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onFocusLost }) {
+  let page = null, mode = 'coordinates', current = null, press = null, release = null;
+
+  function pageHasSelection() {
+    const container = current?.container;
+    const selection = doc.getSelection?.();
+    if (!container?.isConnected || !selection || selection.isCollapsed) return false;
+    for (let i = 0; i < selection.rangeCount; i++) {
+      if (selection.getRangeAt(i).intersectsNode(container)) return true;
+    }
+    return false;
+  }
+
+  function cancelLinkGesture() { press = release = null; }
+
+  function hitLink([x, y]) {
+    const links = current?.links;
+    for (let i = (links?.length ?? 0) - 1; i >= 0; i--) {
+      if (links[i].regions.some(({ left, top, right, bottom }) =>
+        x >= left && x < right && y >= top && y < bottom)) return links[i];
+    }
+    return null;
+  }
+
+  function primaryClick(event) {
+    return event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+  }
+
+  function activateLink(link) {
+    if (current !== link.view) return;
+    return onInternalLink(link.destination);
+  }
 
   function constrainSelection() {
     const container = current?.container;
@@ -37,13 +74,18 @@ export function createPageSurface({ doc, pdfjsLib, host }) {
       focusInside ? focusOffset : end);
   }
 
-  doc.addEventListener('selectionchange', constrainSelection);
+  function selectionChanged() {
+    constrainSelection();
+    if ((press || release) && pageHasSelection()) cancelLinkGesture();
+  }
+  doc.addEventListener('selectionchange', selectionChanged);
   // Constrain again in case Copy arrives before a scheduled selectionchange.
   doc.addEventListener('copy', constrainSelection);
 
   function retire() {
     const previous = current;
     current = null;
+    cancelLinkGesture();
     if (!previous) return;
     const selection = doc.getSelection?.();
     if (previous.container?.isConnected && selection && !selection.isCollapsed) {
@@ -52,6 +94,8 @@ export function createPageSurface({ doc, pdfjsLib, host }) {
         if (range.intersectsNode(previous.container)) selection.removeRange(range);
       }
     }
+    if (previous.linkLayer?.contains(doc.activeElement)) onFocusLost();
+    previous.linkLayer?.remove();
     previous.container?.remove();
     previous.textLayer?.cancel();
   }
@@ -74,16 +118,105 @@ export function createPageSurface({ doc, pdfjsLib, host }) {
     }
   }
 
+  async function renderLinks(view) {
+    const { pdfPage, viewport } = view.page;
+    try {
+      const annotations = await pdfPage.getAnnotations({ intent: 'display' });
+      if (current !== view) return;
+      const layer = doc.createElement('div');
+      layer.className = 'pageLinks';
+      const links = [];
+      for (const annotation of annotations) {
+        if (annotation.annotationType !== pdfjsLib.AnnotationType.LINK ||
+            annotation.annotationFlags & NON_DISPLAY_FLAGS || annotation.hidden || annotation.noHTML) continue;
+        const destination = annotation.dest;
+        if (annotation.url || annotation.unsafeUrl || annotation.action ||
+            !(Array.isArray(destination) || typeof destination === 'string')) continue;
+        const regions = annotationRegions(annotation, viewport);
+        if (!regions.length) continue;
+
+        const control = doc.createElement('button');
+        control.type = 'button';
+        control.setAttribute('role', 'link');
+        control.setAttribute('aria-label', annotation.contentsObj?.str?.trim() || `PDF reference ${links.length + 1}`);
+        control.className = 'pageLink';
+        const [first] = regions;
+        Object.assign(control.style, {
+          left: `${first.left}px`, top: `${first.top}px`,
+          width: `${first.right - first.left}px`, height: `${first.bottom - first.top}px`,
+        });
+        for (const { left, top, right, bottom } of regions) {
+          const focusRegion = doc.createElement('span');
+          focusRegion.setAttribute('aria-hidden', 'true');
+          Object.assign(focusRegion.style, {
+            left: `${left - first.left}px`, top: `${top - first.top}px`,
+            width: `${right - left}px`, height: `${bottom - top}px`,
+          });
+          control.append(focusRegion);
+        }
+        const link = { view, control, destination, regions };
+        links.push(link);
+        control.addEventListener('click', event => {
+          if (event.detail === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+            return activateLink(link);
+          }
+        });
+        layer.append(control);
+      }
+      if (!links.length) return;
+      view.links = links;
+      view.linkLayer = layer;
+      host.append(layer);
+    } catch {
+      // Failed annotation extraction must leave the canvas, text and reload status alone.
+    }
+  }
+
   function publish() {
     retire();
     if (mode !== 'read' || !page) return;
     const view = { page, container: null, textLayer: null };
     current = view;
     // Start extraction after the committed canvas/view state has been published.
-    queueMicrotask(() => { if (current === view) void renderText(view); });
+    queueMicrotask(() => {
+      if (current !== view) return;
+      void renderText(view);
+      void renderLinks(view);
+    });
   }
 
   return {
+    beginLinkGesture(event, point) {
+      cancelLinkGesture();
+      if (event.isPrimary === false || !primaryClick(event) || pageHasSelection()) return;
+      const link = hitLink(point);
+      if (link) press = { link, point, id: event.pointerId, timeStamp: event.timeStamp };
+    },
+    moveLinkGesture(event, point) {
+      if (press && press.id === event.pointerId &&
+          Math.hypot(point[0] - press.point[0], point[1] - press.point[1]) > CLICK_SLOP) cancelLinkGesture();
+    },
+    endLinkGesture(event, point) {
+      const start = press;
+      cancelLinkGesture();
+      if (!start || start.id !== event.pointerId || !primaryClick(event) ||
+          event.timeStamp - start.timeStamp >= LONG_PRESS_MS ||
+          Math.hypot(point[0] - start.point[0], point[1] - start.point[1]) > CLICK_SLOP ||
+          pageHasSelection() || hitLink(point) !== start.link) return;
+      release = { link: start.link, id: start.id, timeStamp: event.timeStamp };
+    },
+    clickLink(event, point) {
+      const completed = release;
+      cancelLinkGesture();
+      if (!completed || event.detail === 0 || !primaryClick(event) ||
+          event.timeStamp - completed.timeStamp >= LONG_PRESS_MS ||
+          (event.pointerId !== undefined && event.pointerId !== completed.id) ||
+          pageHasSelection() || hitLink(point) !== completed.link) return;
+      return activateLink(completed.link);
+    },
+    // Touch can emit pointerleave between pointerup and its compatibility click.
+    leaveLinkGesture() { press = null; },
+    cancelLinkGesture,
     setPage(committed) { page = committed; publish(); },
     setMode(nextMode) {
       if (mode === nextMode) return;
@@ -91,7 +224,7 @@ export function createPageSurface({ doc, pdfjsLib, host }) {
       publish();
     },
     dispose() {
-      doc.removeEventListener('selectionchange', constrainSelection);
+      doc.removeEventListener('selectionchange', selectionChanged);
       doc.removeEventListener('copy', constrainSelection);
       page = null;
       retire();

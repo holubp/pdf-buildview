@@ -3,6 +3,7 @@ import { AutoRefresh, ReloadController, fileSource, serverSource,
   formatCoordinates, isEditable, isReloadKey } from './viewer-core.mjs';
 import { createNavigationPanels } from './viewer-panels.mjs';
 import { createPageSurface } from './viewer-page-surface.mjs';
+import { destinationViewportTarget, resolvePdfDestination } from './viewer-links.mjs';
 
 const nonTextInputs = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image',
   'radio', 'range', 'reset', 'submit']);
@@ -23,8 +24,11 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   const container = el('canvasContainer'), tooltip = el('tooltip'), help = el('helpOverlay');
   const modeSelect = el('modeSelect'), surfaceHost = el('pageSurface');
   const coordinates = el('coordinates'), copyStatus = el('copyStatus');
-  const surface = createPageSurface({ doc, pdfjsLib, host: surfaceHost });
-  let mode = 'coordinates', viewGeneration = 0, coordinatePinch;
+  const linkStatus = el('linkStatus');
+  const reportLink = text => { linkStatus.textContent = text; };
+  const surface = createPageSurface({ doc, pdfjsLib, host: surfaceHost, onInternalLink,
+    onFocusLost() { modeSelect.focus({ preventScroll: true }); } });
+  let mode = 'coordinates', viewGeneration = 0, coordinatePinch, pointerMode;
   modeSelect.value = mode;
   const autoRefresh = el('autoRefresh');
   const DPR = win.devicePixelRatio || 1;
@@ -54,6 +58,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       }
       const num = Math.min(Math.max(1, view.page), pdf.numPages);
       const pdfPage = await pdf.getPage(num);
+      if (view.linkDestination && !view.linkDestination.current()) throw Error('Superseded PDF reference');
       const viewport = pdfPage.getViewport({ scale: view.scale });
       const stage = doc.createElement('canvas');
       stage.width = Math.round(viewport.width * DPR);
@@ -82,7 +87,49 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     zoomSelect.value = option.value;
   }
 
+  function visibleCanvasFrame() {
+    const viewportWidth = doc.documentElement?.clientWidth || win.innerWidth;
+    const viewportHeight = doc.documentElement?.clientHeight || win.innerHeight;
+    const pageRect = canvas.getBoundingClientRect();
+    const frame = container.getBoundingClientRect();
+    const left = frame.left + container.clientLeft, top = frame.top + container.clientTop;
+    const visibleLeft = Math.max(0, left), visibleTop = Math.max(0, top);
+    return {
+      x: visibleLeft - pageRect.left - canvas.clientLeft,
+      y: visibleTop - pageRect.top - canvas.clientTop,
+      width: Math.max(0, Math.min(viewportWidth, left + container.clientWidth) - visibleLeft),
+      height: Math.max(0, Math.min(viewportHeight, top + container.clientHeight) - visibleTop),
+    };
+  }
+
+  function scrollToLink({ left, top, right, bottom }) {
+    const frame = visibleCanvasFrame();
+    const alignTopLeft = right === undefined || right - left > frame.width || bottom - top > frame.height;
+    function scrollDelta(start, end, origin, size) {
+      if (alignTopLeft || start < origin) return start - origin;
+      return Math.max(0, end - origin - size);
+    }
+    const dx = scrollDelta(left, right, frame.x, frame.width);
+    const dy = scrollDelta(top, bottom, frame.y, frame.height);
+    const x = container.scrollLeft, y = container.scrollTop;
+    const clamp = (value, max) => Math.min(Math.max(0, value), Math.max(0, max));
+    container.scrollLeft = clamp(x + dx, container.scrollWidth - container.clientWidth);
+    container.scrollTop = clamp(y + dy, container.scrollHeight - container.clientHeight);
+    const root = doc.scrollingElement || doc.documentElement;
+    const maxX = root.scrollWidth - (doc.documentElement.clientWidth || win.innerWidth);
+    const maxY = root.scrollHeight - (doc.documentElement.clientHeight || win.innerHeight);
+    win.scrollTo(clamp(win.scrollX + dx - (container.scrollLeft - x), maxX),
+      clamp(win.scrollY + dy - (container.scrollTop - y), maxY));
+  }
+
   function commit(candidate, view) {
+    let linkTarget;
+    if (view.linkDestination) {
+      const samePage = page === candidate.page;
+      const { x, y } = samePage ? visibleCanvasFrame() : { x: 0, y: 0 };
+      linkTarget = destinationViewportTarget(view.linkDestination.explicit, candidate.viewport, [x, y]);
+      if (!Object.values(linkTarget).every(Number.isFinite)) throw Error('Invalid PDF reference position');
+    }
     // No visible canvas is resized/cleared until staging has rendered successfully.
     viewGeneration++;
     if (view.coordinatePinch) view.coordinatePinch.generation = viewGeneration;
@@ -99,12 +146,14 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     overlay.style.top = surfaceHost.style.top = `${canvas.clientTop}px`;
     surfaceHost.style.width = `${cssWidth}px`;
     surfaceHost.style.height = `${cssHeight}px`;
+    reportLink('');
     surface.setPage({ pdf: candidate.doc, pdfPage: candidate.pdfPage, viewport: candidate.viewport });
     syncZoom();
     el('pageIndicator').textContent = `Page ${page} / ${candidate.doc.numPages}`;
     if (hasCrosshair) updateOverlays(lastX, lastY);
     container.scrollLeft = view.containerX; container.scrollTop = view.containerY;
     win.scrollTo(view.x, view.y);
+    if (linkTarget) scrollToLink(linkTarget);
     if (controller.active?.doc === candidate.doc) panels.setPage(page);
   }
 
@@ -117,6 +166,25 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     const intent = ++pageIntent, epoch = controller.epoch;
     return () => !disposed && pageIntent === intent && controller.epoch === epoch;
   }
+  async function onInternalLink(destination) {
+    const latestChoice = beginPageChoice();
+    const pdf = controller.active?.doc, generation = viewGeneration;
+    const current = () => latestChoice() && viewGeneration === generation && controller.active?.doc === pdf;
+    if (!pdf) return;
+    try {
+      const target = await resolvePdfDestination(pdf, destination, pdfjsLib.isValidExplicitDest, current);
+      if (!current()) return;
+      if (!target) {
+        reportLink('Could not find the PDF link destination.');
+        return;
+      }
+      return controller.navigate({ page: target.page, linkDestination: { explicit: target.explicit, current } },
+        { guard: current, reportError: reportLink });
+    } catch {
+      if (current()) reportLink('Could not find the PDF link destination.');
+    }
+  }
+
   const panels = createNavigationPanels({ doc, win, isValidExplicitDest: pdfjsLib.isValidExplicitDest, beginPageChoice,
     goToPage(pdf, page, stillCurrent, reportError) {
       const epoch = controller.epoch;
@@ -187,18 +255,24 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     wrapper.setAttribute('data-mode', mode);
     win.clearTimeout(copyTimeout);
     clearOverlays();
-    // Keep both feedback rows in flow so a mode switch cannot clamp scroll.
+    // Keep feedback rows in flow so a mode switch cannot clamp scroll.
     coordinates.style.visibility = copyStatus.style.visibility = mode === 'read' ? 'hidden' : '';
+    linkStatus.style.visibility = mode === 'read' ? '' : 'hidden';
     surface.setMode(mode);
   });
   listen(unitSelect, 'change', () => { if (hasCrosshair) updateOverlays(lastX, lastY); });
   listen(wrapper, 'click', async event => {
+    const startedInRead = event.detail !== 0 && pointerMode === 'read';
+    if (event.detail !== 0) pointerMode = null;
     if (suppressPinchClick && event.detail !== 0) {
       suppressPinchClick = false;
+      surface.cancelLinkGesture();
       event.preventDefault();
       return;
     }
-    if (!controller.active || mode !== 'coordinates') return;
+    if (!controller.active) return;
+    if (mode === 'read') return surface.clickLink(event, eventPoint(event));
+    if (startedInRead) return;
     updateOverlays(...eventPoint(event));
     if (!event.shiftKey && !el('autoCopy').checked) return;
     const text = formatCoordinates(lastX, lastY, scale, unitSelect.value, !event.shiftKey);
@@ -313,7 +387,23 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   const distance = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
   const scaledZoom = (scale, ratio) => Math.max(.1, Math.min(12, scale * ratio));
   const resetTouch = () => { touchX = touchDistance = null; pinching = false; };
-  listen(wrapper, 'pointerdown', () => { if (!pinching) suppressPinchClick = false; });
+  listen(wrapper, 'pointerdown', event => {
+    if (!pinching) {
+      suppressPinchClick = false;
+      pointerMode = mode;
+      if (mode === 'read') surface.beginLinkGesture(event, eventPoint(event));
+    }
+  });
+  listen(wrapper, 'pointermove', event => {
+    if (mode === 'read') surface.moveLinkGesture(event, eventPoint(event));
+  });
+  listen(wrapper, 'pointerup', event => {
+    if (mode === 'read') surface.endLinkGesture(event, eventPoint(event));
+  });
+  listen(wrapper, 'pointercancel', surface.cancelLinkGesture);
+  listen(wrapper, 'pointerleave', surface.leaveLinkGesture);
+  listen(wrapper, 'contextmenu', surface.cancelLinkGesture);
+  listen(wrapper, 'dragstart', surface.cancelLinkGesture);
   listen(wrapper, 'touchstart', event => {
     if (event.touches.length === 1) {
       resetTouch();
@@ -329,6 +419,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       pinchScale = scale;
       coordinatePinch = mode === 'coordinates' ? { generation: viewGeneration } : null;
       pinching = suppressPinchClick = true;
+      surface.cancelLinkGesture();
       touchX = null;
       event.preventDefault();
     }
@@ -371,7 +462,11 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     if (!event.touches.length) resetTouch();
     return result;
   }, { passive: false });
-  listen(wrapper, 'touchcancel', () => { coordinatePinch = null; resetTouch(); });
+  listen(wrapper, 'touchcancel', () => {
+    surface.cancelLinkGesture();
+    coordinatePinch = null;
+    resetTouch();
+  });
 
   // Ordinary static hosting has no /api/source; discovery failure is harmless.
   const initialIntent = selectionIntent;

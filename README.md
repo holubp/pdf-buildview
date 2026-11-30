@@ -60,6 +60,7 @@ rather than opening `index.html` through `file://`.
 | Resize navigation column | Drag the divider, or focus it and use **Left/Right** |
 | Page interaction | **Mode** dropdown. **Coordinates** (default) measures positions. **Read** enables text selection. |
 | Copy PDF text | In **Read**, drag across text or long-press and adjust selection handles, then use the browser’s Copy command |
+| Follow a PDF reference | In **Read**, click or tap an internal link, or focus it with **Tab** and press **Enter** |
 | Zoom | Dropdown, **+ / -**, or two-finger pinch |
 | Coordinate units | **Units** dropdown: **cm** (default), **mm**, **in** |
 | Move crosshair | Mouse, or **Alt+Arrow** in one CSS-pixel increments |
@@ -71,6 +72,10 @@ rather than opening `index.html` through `file://`.
 **P/N**, **Page Up/Page Down**, and **Home/End** navigate the PDF while
 dropdowns, buttons, or checkboxes retain focus. Arrow keys still change a focused
 dropdown option. Text editing keeps its usual shortcuts.
+
+Internal links keep your zoom and scroll to their destination. Sidebar bookmarks go
+to the destination page. If a link has an invalid destination, the viewer reports
+it and keeps your current view.
 
 Thumbnails and Bookmarks open independently on the left, with separate scroll
 areas when both panels are open. The shared column starts at 20% of the window
@@ -176,7 +181,8 @@ the old and candidate documents and their rendered pages.
 - `viewer-core.mjs`: coordinate formatting, source readers, serialized replacement,
   and automatic-refresh control.
 - `viewer-panels.mjs`: resizable thumbnail and bookmark panels for the displayed PDF.
-- `viewer-page-surface.mjs`: selectable text bound to the displayed PDF page.
+- `viewer-page-surface.mjs`: selectable text and link controls for the displayed page.
+- `viewer-links.mjs`: internal destination resolution and link geometry.
 - `run.sh`, `server.py`, `file_snapshot.py`: launcher, fixed-source HTTP server,
   and passive readiness/snapshot handling.
 - `pdfjs/`: vendored PDF.js assets; keep the library and worker versions matched.
@@ -191,6 +197,7 @@ node --check viewer.mjs
 node --check viewer-core.mjs
 node --check viewer-panels.mjs
 node --check viewer-page-surface.mjs
+node --check viewer-links.mjs
 python3 -m py_compile server.py file_snapshot.py
 ```
 

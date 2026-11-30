@@ -38,7 +38,7 @@ class Element {
       ...properties };
     const pending = [];
     // These page interactions bubble to the stable wrapper.
-    const bubbles = /^(click|mousedown|mousemove|pointerdown|dragover|drop|touch(start|move|end|cancel))$/.test(name);
+    const bubbles = /^(click|mousedown|mousemove|pointerdown|pointerup|pointermove|pointercancel|dragover|drop|touch(start|move|end|cancel))$/.test(name);
     for (let node = this; node; node = bubbles ? node.parentElement : null) {
       pending.push(...(node.listeners[name] || []).map(fn => fn(event)));
     }
@@ -112,14 +112,14 @@ class Element {
 }
 
 function setup({ server = false, picker, metadata, pdfResponse, clipboardError = false, dpr = 2,
-  innerWidth = 1200, configurePDF, renderText, clipboardWrite } = {}) {
+  innerWidth = 1200, configurePDF, annotations, renderText, clipboardWrite } = {}) {
   assert.ok(readyAPI, 'browser integration is missing');
   const names = ['fileInput', 'openFile', 'prevPage', 'nextPage', 'zoomSelect', 'unitSelect', 'autoCopy', 'autoRefresh',
     'retainViewport', 'helpBtn', 'helpOverlay', 'canvasContainer', 'canvasWrapper', 'pdfCanvas', 'overlayCanvas',
     'pageIndicator', 'coordinates', 'tooltip', 'reloadStatus', 'copyStatus'];
   const nodes = Object.fromEntries(names.map(id => [id, new Element(id)]));
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  for (const id of ['modeSelect', 'pageSurface', 'navigationColumn', 'navigationResize', 'thumbnailsToggle', 'thumbnailsPanel',
+  for (const id of ['linkStatus', 'modeSelect', 'pageSurface', 'navigationColumn', 'navigationResize', 'thumbnailsToggle', 'thumbnailsPanel',
     'thumbnailsViewport', 'thumbnailsRows', 'thumbnailsStatus', 'bookmarksToggle',
     'bookmarksPanel', 'bookmarksList', 'bookmarksStatus']) {
     if (html.includes(`id="${id}"`)) nodes[id] = new Element(id);
@@ -143,6 +143,9 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
   nodes.autoCopy.checked = true; nodes.retainViewport.checked = true;
   const doc = new Element();
   doc.body = new Element('', 'BODY');
+  doc.documentElement = { scrollWidth: innerWidth, scrollHeight: 1600 };
+  Object.assign(nodes.canvasContainer, { clientWidth: innerWidth, clientHeight: 900,
+    scrollWidth: innerWidth, scrollHeight: 900 });
   doc.activeElement = doc.body;
   const owned = element => Object.assign(element, { ownerDocument: doc });
   [doc.body, ...Object.values(nodes)].forEach(owned);
@@ -158,7 +161,7 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
   if (nodes.thumbnailsViewport) nodes.thumbnailsViewport.clientHeight = 576;
   const timers = new Map(); let timerId = 0, intervalId;
   const win = new Element();
-  Object.assign(win, { innerWidth, devicePixelRatio: dpr, scrollX: 31, scrollY: 419,
+  Object.assign(win, { innerWidth, innerHeight: 900, devicePixelRatio: dpr, scrollX: 31, scrollY: 419,
     scrollTo(x, y) { this.scrollX = x; this.scrollY = y; },
     scrollBy(x, y) { this.scrollX += x; this.scrollY += y; },
     setTimeout(fn) {
@@ -179,7 +182,9 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
   const copied = [], documents = [], renders = [], pageReads = [], outlineReads = [], textRequests = [], textCancellations = [];
   const nav = { clipboard: { async writeText(text) { if (clipboardError) throw Error('permission denied'); copied.push(text); await clipboardWrite?.(); } } };
   const pdfjsLib = { GlobalWorkerOptions: {},
-    isValidExplicitDest: destination => destination?.length === 2 && destination[1]?.name === 'Fit',
+    AnnotationType: { LINK: 2 },
+    isValidExplicitDest: destination => Array.isArray(destination) &&
+      ({ Fit: 2, XYZ: 5, FitR: 6, FitH: 3 }[destination[1]?.name] === destination.length),
     TextLayer: class {
       constructor({ textContentSource, container, viewport }) {
         Object.assign(this, { textContentSource, container, viewport });
@@ -200,7 +205,14 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
       async getPage(page) {
         if (this.destroyed) throw Error('retired document used');
         pageReads.push({ page, body });
-        return { getViewport: ({ scale }) => ({ width: 300 * scale, height: 400 * scale, scale, userUnit: 1, rotation: 0 }),
+        return { getViewport: ({ scale }) => ({ width: 300 * scale, height: 400 * scale, scale, userUnit: 1, rotation: 0,
+          convertToViewportPoint: (x, y) => [x * scale, (400 - y) * scale],
+          convertToPdfPoint: (x, y) => [x / scale, 400 - y / scale],
+          }),
+          getAnnotations(options) {
+            assert.deepEqual(options, { intent: 'display' });
+            return Promise.resolve(annotations?.({ page, body }) ?? []);
+          },
           streamTextContent() {
             textRequests.push({ page, body });
             if (body.includes('bad-text')) throw Error('text extraction failed');
@@ -1585,4 +1597,364 @@ test('nested bookmarks keep readable row sizing inside the narrowest column', as
   await button.emit('click');
   assert.equal(pageIndicator.textContent, 'Page 3 / 4');
   h.app.dispose();
+});
+
+const link = (rect, dest, extra = {}) => ({ annotationType: 2, rect, dest, ...extra });
+const fitLink = page => [page - 1, { name: 'Fit' }];
+function linksIn(node) {
+  return node.children.flatMap(child => child.getAttribute('role') === 'link' ? [child] : linksIn(child));
+}
+function pointer(x, y, props = {}) {
+  return { pointerId: 1, isPrimary: true, button: 0, detail: 1, clientX: x + 12, clientY: y + 22, ...props };
+}
+async function tap(target, x, y, props) {
+  const point = pointer(x, y, props);
+  await target.emit('pointerdown', { ...point, timeStamp: 100 });
+  await target.emit('pointerup', { ...point, timeStamp: 120 });
+  return target.emit('click', { ...point, timeStamp: 121 });
+}
+
+test('Read links use individual quads, native pointer handling, and keyboard activation', async () => {
+  const h = setup({ annotations: ({ page }) => page !== 1 ? [] : [
+    link([10, 340, 80, 390], fitLink(2), { quadPoints: new Float32Array([
+      10, 390, 80, 390, 10, 380, 80, 380,
+      10, 350, 80, 350, 10, 340, 80, 340,
+    ]) }),
+    link([100, 380, 150, 390], fitLink(3)),
+    link([170, 380, 190, 390], fitLink(4), { annotationFlags: 2 }),
+  ] });
+  await h.choose();
+  await h.setMode('read');
+  await flush();
+  const { pageSurface, modeSelect } = h.nodes;
+  const controls = linksIn(pageSurface);
+  assert.equal(controls.length, 2);
+  assert.equal(controls[0].type, 'button');
+  assert.ok(controls[0].getAttribute('aria-label'));
+  const text = pageSurface.children.find(child => child.className === 'textLayer').children[0];
+  const a = pointer(30, 20), b = pointer(180, 20);
+  await text.emit('pointerdown', a);
+  await text.emit('pointerup', b);
+  await text.emit('click', b);
+  await tap(text, 30, 60); // The gap between the lines.
+  await text.emit('pointerdown', a);
+  const moving = await text.emit('pointermove', pointer(80, 20));
+  await text.emit('pointermove', a);
+  await text.emit('pointerup', a);
+  await text.emit('click', a);
+  assert.equal(moving.defaultPrevented, false);
+  assert.equal(h.app.controller.active.page, 1);
+  controls[1].focus();
+  await controls[1].emit('click', { detail: 0 }); // Native Enter click.
+  assert.equal(h.app.controller.active.page, 3);
+  assert.equal(h.doc.activeElement, modeSelect);
+  assert.deepEqual(modeSelect.focusOptions, { preventScroll: true });
+});
+
+test('one touch gesture follows only the last eligible overlapping link', async () => {
+  const h = setup({ annotations: () => [
+    link([10, 340, 80, 390], fitLink(2)), link([10, 340, 80, 390], fitLink(3)),
+  ] });
+  await h.choose();
+  await h.setMode('read');
+  await flush();
+  const { pdfCanvas } = h.nodes;
+  const point = pointer(30, 20, { pointerType: 'touch' });
+  await pdfCanvas.emit('pointerdown', { ...point, timeStamp: 100 });
+  await pdfCanvas.emit('pointerup', { ...point, timeStamp: 120 });
+  await h.nodes.canvasWrapper.emit('pointerleave', point); // Non-hover pointers can leave before click.
+  const first = pdfCanvas.dispatch('click', { ...point, timeStamp: 130 });
+  const duplicate = pdfCanvas.dispatch('click', { ...point, timeStamp: 131 });
+  await Promise.all([first.finished, duplicate.finished]);
+  assert.equal(h.app.controller.active.page, 3);
+  assert.equal(h.renders.length, 2);
+});
+
+function setupLinkScroll(h) {
+  const { canvasContainer, pdfCanvas } = h.nodes;
+  Object.assign(h.win, { scrollX: 0, scrollY: 0, innerWidth: 1200, innerHeight: 200 });
+  h.doc.documentElement = { scrollWidth: 1200, scrollHeight: 1000 };
+  Object.assign(canvasContainer, { clientLeft: 0, clientTop: 0, clientWidth: 160, clientHeight: 720,
+    scrollWidth: 620, scrollHeight: 720,
+    getBoundingClientRect: () => ({ left: 12, top: 22 - h.win.scrollY }),
+  });
+  pdfCanvas.getBoundingClientRect = () => ({
+    left: 10 - canvasContainer.scrollLeft, top: 20 - h.win.scrollY,
+  });
+}
+
+for (const dpr of [1, 2]) {
+  test(`internal XYZ uses the cropped CSS viewport at DPR ${dpr} and does not persist its scroll`, async () => {
+    const h = setup({ dpr, annotations: () => [link([10, 280, 90, 318],
+      [0, { name: 'XYZ' }, 40, 270, 7])],
+    configurePDF(pdf) {
+      const getPage = pdf.getPage.bind(pdf);
+      pdf.getPage = async page => {
+        const result = await getPage(page);
+        result.getViewport = ({ scale }) => ({ scale, width: 200 * scale, height: 300 * scale, userUnit: 1,
+          convertToViewportPoint: (x, y) => [(x - 10) * scale, (320 - y) * scale],
+          convertToPdfPoint: (x, y) => [10 + x / scale, 320 - y / scale],
+        });
+        return result;
+      };
+    } });
+    setupLinkScroll(h);
+    h.nodes.zoomSelect.value = '2.0';
+    await h.nodes.zoomSelect.emit('change');
+    await h.choose();
+    await h.setMode('read');
+    await flush();
+    await linksIn(h.nodes.pageSurface)[0]?.emit('click', { detail: 0 });
+    assert.equal(h.nodes.canvasContainer.scrollLeft, 60);
+    assert.equal(h.win.scrollY, 100);
+    assert.equal(h.app.controller.active.scale, 2);
+    assert.equal(h.nodes.pdfCanvas.width, 400 * dpr);
+    h.nodes.canvasContainer.scrollLeft = 41;
+    h.win.scrollY = 70;
+    await h.nodes.nextPage.emit('click');
+    assert.equal(h.nodes.canvasContainer.scrollLeft, 41);
+    assert.equal(h.win.scrollY, 70);
+  });
+}
+
+test('page selection, touch cancellation, and long presses suppress only their own Read gestures', async () => {
+  const h = setup({ annotations: () => [link([10, 340, 80, 390], fitLink(2))] });
+  await h.choose();
+  await h.setMode('read');
+  await flush();
+  const layer = h.nodes.pageSurface.children.find(child => child.className === 'textLayer');
+  const text = layer.children[0];
+  const point = pointer(30, 20, { pointerType: 'touch' });
+  const chrome = h.nodes.modeSelect;
+  let selected = text;
+  h.doc.getSelection = () => ({ rangeCount: 1, isCollapsed: false, anchorNode: selected, focusNode: selected,
+    getRangeAt: () => ({ intersectsNode: target => target.contains(selected) }), removeRange() {},
+  });
+  await tap(text, 30, 20, point);
+  selected = chrome;
+  await text.emit('pointerdown', { ...point, timeStamp: 100 });
+  await text.emit('pointerup', { ...point, timeStamp: 700 });
+  await text.emit('click', { ...point, timeStamp: 701 });
+  await text.emit('pointerdown', { ...point, timeStamp: 800 });
+  await text.emit('pointercancel', { ...point, timeStamp: 810 });
+  await text.emit('pointerup', { ...point, timeStamp: 820 });
+  await text.emit('click', { ...point, timeStamp: 821 });
+  await text.emit('pointerdown', { ...point, timeStamp: 900 });
+  await text.emit('touchstart', { touches: [{ clientX: 30, clientY: 20 }, { clientX: 70, clientY: 20 }] });
+  await text.emit('touchend', { touches: [], changedTouches: [] });
+  await text.emit('pointerup', { ...point, timeStamp: 920 });
+  await text.emit('click', { ...point, timeStamp: 921 });
+  assert.equal(h.app.controller.active.page, 1);
+  await tap(text, 30, 20, point);
+  assert.equal(h.app.controller.active.page, 2);
+});
+
+test('link extraction is lazy and a failed read leaves the committed text available', async () => {
+  let attempts = 0;
+  const h = setup({ annotations() { attempts++; throw Error('link extraction failed'); } });
+  await h.choose();
+  assert.equal(attempts, 0);
+  await h.setMode('read');
+  await flush();
+  assert.equal(attempts, 1);
+  assert.match(h.nodes.pageSurface.textContent, /local-good.*page 1/s);
+  assert.equal(linksIn(h.nodes.pageSurface).length, 0);
+  assert.equal(h.nodes.reloadStatus.textContent, '');
+});
+
+test('successful and failed reloads change link ownership only on a successful commit', async () => {
+  const h = setup({ server: true,
+    annotations: ({ body }) => [link([10, 340, 80, 390], fitLink(body.includes('replacement') ? 3 : 2)),
+      link([120, 340, 180, 390], 'broken')],
+    configurePDF(pdf) { pdf.getDestination = async () => null; },
+  });
+  await h.app.ready;
+  await h.setMode('read');
+  await flush();
+  const original = linksIn(h.nodes.pageSurface);
+  const pdf = h.app.controller.active.doc;
+  h.setServer('bad-render', 'v2');
+  assert.equal(await h.app.controller.reload(), false);
+  assert.equal(h.app.controller.active.doc, pdf);
+  assert.deepEqual(linksIn(h.nodes.pageSurface), original);
+  await original[1]?.emit('click', { detail: 0 });
+  assert.match(h.nodes.linkStatus?.textContent || '', /destination/i);
+  assert.match(h.nodes.reloadStatus.textContent, /Reload failed/);
+  await original[0]?.emit('click', { detail: 0 });
+  assert.equal(h.app.controller.active.page, 2);
+  assert.match(h.nodes.reloadStatus.textContent, /Reload failed/);
+  h.setServer('replacement', 'v3');
+  assert.equal(await h.app.controller.reload(), true);
+  await flush();
+  assert.notEqual(h.app.controller.active.doc, pdf);
+  assert.ok(original.every(control => !control.isConnected));
+  await original[0]?.emit('click', { detail: 0 });
+  assert.equal(h.app.controller.active.page, 2);
+  await linksIn(h.nodes.pageSurface)[0]?.emit('click', { detail: 0 });
+  assert.equal(h.app.controller.active.page, 3);
+});
+
+test('nonfinite and degenerate internal destinations leave the committed view unchanged', async () => {
+  const h = setup({ annotations: () => [
+    link([10, 340, 80, 390], [3, { name: 'XYZ' }, Infinity, 340, null]),
+    link([120, 340, 180, 390], [3, { name: 'FitR' }, 20, 30, 20, 40]),
+  ] });
+  await h.choose();
+  await h.setMode('read');
+  await flush();
+  const controls = linksIn(h.nodes.pageSurface);
+  assert.equal(controls.length, 2);
+  const { canvasContainer } = h.nodes;
+  canvasContainer.scrollLeft = 33;
+  h.win.scrollY = 80;
+  for (const button of controls) {
+    await button.emit('click', { detail: 0 });
+    assert.equal(h.app.controller.active.page, 1);
+    assert.equal(canvasContainer.scrollLeft, 33);
+    assert.equal(h.win.scrollY, 80);
+    assert.match(h.nodes.linkStatus.textContent, /destination/i);
+  }
+});
+
+for (const delay of ['resolution', 'render']) {
+  for (const newer of ['toolbar', 'keyboard', 'panel', 'link']) {
+    test(`a newer ${newer} choice wins over a slow internal link ${delay}`, async () => {
+      const pending = deferred();
+      let stageStarted = false;
+      const h = setup({
+        annotations: () => [
+          link([10, 340, 80, 390], delay === 'resolution' ? 'slow' : fitLink(4)),
+          link([120, 340, 180, 390], fitLink(2)),
+        ],
+        configurePDF(pdf) {
+          pdf.getDestination = async () => { stageStarted = true; return pending.promise; };
+          pdf.getOutline = async () => [{ title: 'Third', dest: fitLink(3), items: [] }];
+          const getPage = pdf.getPage.bind(pdf);
+          pdf.getPage = async page => {
+            const result = await getPage(page);
+            if (delay === 'render' && page === 4) {
+              result.render = () => { stageStarted = true; return { promise: pending.promise }; };
+            }
+            return result;
+          };
+        },
+      });
+      await h.choose();
+      await h.setMode('read');
+      await h.nodes.bookmarksToggle.emit('click');
+      await settlePanels();
+      const controls = linksIn(h.nodes.pageSurface);
+      const stale = controls[0].dispatch('click', { detail: 0 });
+      await flush();
+      assert.ok(stageStarted);
+      let winner;
+      switch (newer) {
+        case 'toolbar': winner = h.nodes.nextPage.emit('click'); break;
+        case 'keyboard': winner = h.key('n'); break;
+        case 'panel': winner = h.nodes.bookmarksList.children[0].children[0].emit('click'); break;
+        case 'link': winner = controls[1].emit('click', { detail: 0 }); break;
+      }
+      await flush();
+      pending.resolve(fitLink(4));
+      await Promise.all([stale.finished, winner]);
+      assert.equal(h.app.controller.active.page, newer === 'panel' ? 3 : 2);
+      assert.equal(h.nodes.linkStatus.textContent, '');
+    });
+  }
+}
+
+test('late annotation work belongs to its committed mode and PDF page', async () => {
+  const old = deferred();
+  const h = setup({ annotations: ({ body }) => body.includes('old') ? old.promise :
+    [link([10, 340, 80, 390], fitLink(3))] });
+  await h.choose('old');
+  await h.setMode('read');
+  await flush();
+  await h.setMode('coordinates');
+  await h.choose('new');
+  await h.setMode('read');
+  await flush();
+  const [current] = linksIn(h.nodes.pageSurface);
+  old.resolve([link([10, 340, 80, 390], fitLink(2))]);
+  await flush();
+  assert.deepEqual(linksIn(h.nodes.pageSurface), [current]);
+  await current.emit('click', { detail: 0 });
+  assert.equal(h.app.controller.active.page, 3);
+});
+
+test('FitR keeps a visible rectangle in view and aligns an oversized rectangle at its displayed top-left', async () => {
+  const h = setup({ annotations: () => [
+    link([10, 340, 80, 390], [0, { name: 'FitR' }, 40, 310, 60, 340]),
+    link([100, 340, 160, 390], [0, { name: 'FitR' }, 160, 50, 295, 310]),
+  ] });
+  setupLinkScroll(h);
+  await h.choose();
+  await h.setMode('read');
+  await flush();
+  await linksIn(h.nodes.pageSurface)[0].emit('click', { detail: 0 });
+  assert.equal(h.nodes.canvasContainer.scrollLeft, 0);
+  assert.equal(h.win.scrollY, 0);
+  await linksIn(h.nodes.pageSurface)[1].emit('click', { detail: 0 });
+  assert.equal(h.nodes.canvasContainer.scrollLeft, 240);
+  assert.equal(h.win.scrollY, 135);
+});
+
+test('link scrolling is clamped to both actual scroll ranges', async () => {
+  const h = setup({ annotations: () => [link([10, 340, 80, 390], [3, { name: 'XYZ' }, 999, -999, null])] });
+  setupLinkScroll(h);
+  await h.choose();
+  await h.setMode('read');
+  await flush();
+  await linksIn(h.nodes.pageSurface)[0].emit('click', { detail: 0 });
+  assert.equal(h.app.controller.active.page, 4);
+  assert.equal(h.nodes.canvasContainer.scrollLeft, 460);
+  assert.equal(h.win.scrollY, 800);
+});
+
+test('a rectangle wider than the visible viewport aligns both axes at its top-left', async () => {
+  const h = setup({ annotations: () => [
+    link([10, 340, 80, 390], [0, { name: 'FitR' }, 160, 300, 295, 330]),
+  ] });
+  setupLinkScroll(h);
+  await h.choose();
+  await h.setMode('read');
+  await flush();
+  await linksIn(h.nodes.pageSurface)[0].emit('click', { detail: 0 });
+  assert.equal(h.nodes.canvasContainer.scrollLeft, 240);
+  assert.equal(h.win.scrollY, 105);
+});
+
+test('unfinished pointer activation retires across a mode change', async () => {
+  const h = setup({ annotations: () => [link([10, 340, 80, 390], fitLink(2))] });
+  await h.choose();
+  await h.setMode('read');
+  await flush();
+  const { pdfCanvas } = h.nodes;
+  await pdfCanvas.emit('pointerdown', pointer(30, 20));
+  await h.setMode('coordinates');
+  await h.setMode('read');
+  await flush();
+  await pdfCanvas.emit('pointerup', pointer(30, 20));
+  await pdfCanvas.emit('click', pointer(30, 20));
+  await tap(pdfCanvas, 30, 20, { ctrlKey: true });
+  await tap(pdfCanvas, 30, 20, { shiftKey: true });
+  await tap(pdfCanvas, 30, 20, { button: 1 });
+  assert.equal(h.app.controller.active.page, 1);
+  assert.deepEqual(h.copied, []);
+});
+
+test('a Read pointer gesture cannot write coordinates when its mode changes before the click', async () => {
+  const h = setup({ annotations: () => [link([10, 340, 80, 390], fitLink(2))] });
+  await h.choose();
+  await h.setMode('read');
+  await flush();
+  const { pdfCanvas } = h.nodes;
+  const point = pointer(30, 20);
+  await pdfCanvas.emit('pointerdown', point);
+  await h.setMode('coordinates');
+  await pdfCanvas.emit('pointerup', point);
+  await pdfCanvas.emit('click', point);
+  assert.deepEqual(h.copied, []);
+  await tap(pdfCanvas, 30, 20);
+  assert.equal(h.copied.length, 1);
 });

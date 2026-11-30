@@ -2,20 +2,25 @@ import { writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
 export function makePdf({ withText = true } = {}) {
-  const pageText = 'BT /F1 16 Tf 25 740 Td (First line of text.) Tj 0 -22 Td (Second line of text.) Tj ET';
+  const pageText = 'BT /F1 16 Tf 25 275 Td (First line of text.) Tj 0 -22 Td (Second line of text.) Tj ET';
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R /Outlines 7 0 R /Names << /Dests 10 0 R >> >>',
     '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << ${withText ? '/Font << /F1 11 0 R >>' : ''} >> /Contents 5 0 R >>`,
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << >> /Contents 6 0 R >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /CropBox [10 20 210 320] /Annots [12 0 R 13 0 R 14 0 R 15 0 R 16 0 R] /Resources << ${withText ? '/Font << /F1 11 0 R >>' : ''} >> /Contents 5 0 R >>`,
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /CropBox [30 50 230 350] /Rotate 90 /Resources << >> /Contents 6 0 R >>',
     withText ? `<< /Length ${Buffer.byteLength(pageText)} >>\nstream\n${pageText}\nendstream` :
       '<< /Length 0 >>\nstream\n\nendstream',
     '<< /Length 0 >>\nstream\n\nendstream',
     '<< /Type /Outlines /First 8 0 R /Last 8 0 R /Count 2 >>',
     '<< /Title (<First>) /Parent 7 0 R /First 9 0 R /Last 9 0 R /Count 1 /Dest [3 0 R /Fit] >>',
     '<< /Title (Second) /Parent 8 0 R /Dest (secondPage) >>',
-    '<< /Names [(secondPage) [1 /Fit]] >>',
+    '<< /Names [(secondLine) [4 0 R /FitH 260] (secondPage) [1 /Fit]] >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Type /Annot /Subtype /Link /Rect [24 247 150 288] /QuadPoints [24 288 150 288 24 273 150 273 24 266 150 266 24 247 150 247] /Dest [0 /XYZ 40 270 3] >>',
+    '<< /Type /Annot /Subtype /Link /Rect [25 210 130 222] /Dest (secondLine) >>',
+    '<< /Type /Annot /Subtype /Link /Rect [25 187 130 200] /Dest [4 0 R /Fit] >>',
+    '<< /Type /Annot /Subtype /Link /Rect [25 166 130 180] /A << /S /GoTo /D [4 0 R /FitR 35 65 110 130] >> >>',
+    '<< /Type /Annot /Subtype /Link /Rect [25 146 130 159] /Dest (missing) >>',
   ];
   let data = '%PDF-1.7\n';
   const offsets = [0];

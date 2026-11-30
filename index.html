@@ -91,6 +91,23 @@
       pointer-events: none;
       text-align: initial;
     }
+    .pageLinks { position: absolute; inset: 0; z-index: 1; user-select: none; pointer-events: none; }
+    .pageLink {
+      position: absolute;
+      appearance: none;
+      overflow: visible;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      pointer-events: none;
+    }
+    .pageLink span { position: absolute; }
+    .pageLink:focus-visible { outline: none; }
+    .pageLink:focus-visible span {
+      outline: 2px solid #005cc5;
+      outline-offset: -2px;
+      box-shadow: inset 0 0 0 3px white;
+    }
     /* PDF.js 5.1.91 sizes the layer from the unrotated crop box. */
     .textLayer {
       --scale-round-x: 0.01px;
@@ -140,7 +157,7 @@
       font-size: 12px;
       white-space: nowrap;
     }
-    #reloadStatus, #copyStatus { color: #9c3200; margin-top: 10px; overflow-wrap: anywhere; }
+    #reloadStatus, #copyStatus, #linkStatus:not(:empty) { color: #9c3200; margin-top: 10px; overflow-wrap: anywhere; }
     #coordinates { margin-top:10px; font-size:14px; }
 
     #helpOverlay {
@@ -217,6 +234,7 @@
           <div id="tooltip"></div>
         </div>
       </div>
+      <div id="linkStatus" role="status" aria-live="polite"></div>
       <div id="reloadStatus" role="status" aria-live="polite"></div>
       <div id="copyStatus" role="status" aria-live="polite"></div>
       <div id="coordinates">Coordinates: (hover on PDF)</div>
@@ -234,6 +252,7 @@
         <li><strong>Thumbnails and Bookmarks</strong> open the left navigation panels. Select a preview or bookmark to go to its page.</li>
         <li>Drag the divider or focus it and press Left or Right to resize the panels.</li>
         <li><strong>Mode</strong>: Coordinates measures and copies positions. In Read, drag across or long-press embedded text to select it and use the browser’s Copy command. Pan with one finger.</li>
+        <li><strong>PDF references</strong>: In Read, click or tap an internal link, or use Tab and Enter. The link keeps your current zoom.</li>
         <li><strong>Move Crosshair</strong>: <kbd>Alt+‹/›/^/ˇ</kbd></li>
         <li><strong>Scroll</strong>: Arrow keys or <kbd>Ctrl+Up/Down</kbd></li>
         <li><strong>Zoom</strong>: <kbd>+</kbd> / <kbd>-</kbd> or dropdown</li>
