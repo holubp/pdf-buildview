@@ -78,12 +78,13 @@ class ServerTests(unittest.TestCase):
         caught.exception.close()
 
     def test_static_allowlist_and_mime(self):
-        for path in ['/', '/viewer.mjs', '/viewer-core.mjs', '/pdfjs/pdf.mjs', '/pdfjs/pdf.worker.mjs']:
+        for path in ['/', '/viewer.mjs', '/viewer-core.mjs', '/viewer-panels.mjs', '/pdfjs/pdf.mjs', '/pdfjs/pdf.worker.mjs']:
             with self.get(path) as response:
                 self.assertEqual(response.status, 200)
                 if path.endswith('.mjs'):
                     self.assertIn('javascript', response.headers['Content-Type'])
-        for path in ['/server.py', '/AGENTS.md', '/.git/config', '/pdfjs/../server.py', '/api/pdf?path=/etc/passwd', '/pdfjs/', '/%2e%2e/server.py']:
+        for path in ['/server.py', '/AGENTS.md', '/.git/config', '/pdfjs/../server.py',
+                     '/api/pdf?path=/etc/passwd', '/viewer-panels.mjs?extra=1', '/pdfjs/', '/%2e%2e/server.py']:
             with self.assertRaises(HTTPError) as caught:
                 self.get(path)
             caught.exception.close()

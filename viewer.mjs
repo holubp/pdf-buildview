@@ -1,6 +1,18 @@
 /** Browser UI for the PDF.js coordinate viewer. PDF replacements render offscreen. */
 import { AutoRefresh, ReloadController, fileSource, serverSource,
   formatCoordinates, isEditable, isReloadKey } from './viewer-core.mjs';
+import { createNavigationPanels } from './viewer-panels.mjs';
+
+const nonTextInputs = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image',
+  'radio', 'range', 'reset', 'submit']);
+
+function isTextEditing(target) {
+  // SVG descendants lack isContentEditable, so read it from the nearest HTML element.
+  let element = target;
+  while (element && typeof element.isContentEditable !== 'boolean') element = element.parentElement;
+  return element?.isContentEditable || target?.tagName === 'TEXTAREA' ||
+    (target?.tagName === 'INPUT' && !nonTextInputs.has(target.type));
+}
 
 export function createViewer({ pdfjsLib, doc = document, win = window, nav = navigator, fetcher = fetch }) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = './pdfjs/pdf.worker.mjs';
@@ -13,7 +25,8 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   const zoomSteps = Array.from(zoomSelect.options).map(option => Number(option.value));
   let page = 1, scale = Number(zoomSelect.value), lastX = 0, lastY = 0;
   let cssWidth = 0, cssHeight = 0, hasCrosshair = false, copyTimeout;
-  let selectionIntent = 0, disposed = false, poll, lastSource;
+  let selectionIntent = 0, pageIntent = 0, disposed = false;
+  let autoRefreshPreferred = true, initialServerOpen = false, startupRefreshGeneration = 0, cancelInitialRetry;
   const listeners = [];
   const listen = (target, name, fn, options) => {
     target.addEventListener(name, fn, options);
@@ -80,16 +93,23 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     if (hasCrosshair) updateOverlays(lastX, lastY);
     container.scrollLeft = view.containerX; container.scrollTop = view.containerY;
     win.scrollTo(view.x, view.y);
+    if (controller.active?.doc === candidate.doc) panels.setPage(page);
   }
 
   const controller = new ReloadController({ getView, prepare, commit, report,
-    onSource(source) {
-      if (source !== lastSource) {
-        autoRefresh.checked = false;
-        poll?.setEnabled(false);
-        lastSource = source;
-      }
-      autoRefresh.disabled = source.kind !== 'server';
+    onSource() {
+      syncAutoRefresh();
+      panels.setDocument(controller.active?.doc ?? null, page);
+    } });
+  function beginPageChoice() {
+    const intent = ++pageIntent, epoch = controller.epoch;
+    return () => !disposed && pageIntent === intent && controller.epoch === epoch;
+  }
+  const panels = createNavigationPanels({ doc, win, isValidExplicitDest: pdfjsLib.isValidExplicitDest, beginPageChoice,
+    goToPage(pdf, page, stillCurrent, reportError) {
+      const epoch = controller.epoch;
+      const guard = () => !disposed && controller.epoch === epoch && controller.active?.doc === pdf && stillCurrent();
+      return guard() ? controller.navigate({ page }, { guard, reportError }) : Promise.resolve(false);
     } });
 
   async function metadata() {
@@ -97,11 +117,22 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     if (!response.ok) throw Error('Server source information is unavailable');
     return response.json();
   }
-  poll = new AutoRefresh(controller, metadata, report);
-  autoRefresh.disabled = true;
-  autoRefresh.checked = false;
+  const poll = new AutoRefresh(controller, metadata, report);
+  function syncAutoRefresh() {
+    autoRefresh.disabled = disposed || controller.source?.kind !== 'server';
+    autoRefresh.checked = !autoRefresh.disabled && autoRefreshPreferred;
+    const enabled = autoRefresh.checked && !initialServerOpen;
+    if (poll.enabled !== enabled) poll.setEnabled(enabled);
+  }
+  syncAutoRefresh();
   listen(autoRefresh, 'change', () => {
-    poll.setEnabled(autoRefresh.checked && controller.source?.kind === 'server');
+    if (autoRefresh.disabled) return;
+    autoRefreshPreferred = autoRefresh.checked;
+    if (!autoRefreshPreferred) {
+      startupRefreshGeneration++;
+      cancelInitialRetry?.();
+    }
+    syncAutoRefresh();
     return poll.tick();
   });
   const interval = win.setInterval(() => poll.tick(), 1000);
@@ -187,7 +218,12 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   });
 
   const navigate = change => controller.navigate(change);
-  const turnPage = delta => navigate(view => ({ page: view.page + delta }));
+  function choosePage(change) {
+    // Supersede pending panel work while keeping ordinary queued turns relative.
+    beginPageChoice();
+    return navigate(change);
+  }
+  const turnPage = delta => choosePage(view => ({ page: view.page + delta }));
   const zoom = direction => navigate(view => {
     const next = direction > 0 ? zoomSteps.find(step => step > view.scale) : [...zoomSteps].reverse().find(step => step < view.scale);
     return { scale: next ?? view.scale };
@@ -204,6 +240,17 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   listen(help, 'click', () => { help.style.display = 'none'; });
   listen(doc, 'keydown', event => {
     if (event.key === 'Escape') { help.style.display = 'none'; event.preventDefault(); return; }
+    const key = event.key?.toLowerCase();
+    const letter = key === 'p' || key === 'n';
+    if (letter || ['pageup', 'pagedown', 'home', 'end'].includes(key)) {
+      if (!controller.active || event.defaultPrevented || event.isComposing ||
+          event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && !letter) ||
+          isTextEditing(event.target)) return;
+      event.preventDefault();
+      if (key === 'home') return choosePage({ page: 1 });
+      if (key === 'end') return choosePage(() => ({ page: controller.active.doc.numPages }));
+      return turnPage(key === 'p' || key === 'pageup' ? -1 : 1);
+    }
     if (isEditable(event.target)) return;
     if (isReloadKey(event)) { event.preventDefault(); return controller.reload(); }
     if (event.metaKey) return;
@@ -222,8 +269,6 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       win.scrollBy(0, event.key === 'ArrowUp' ? -40 : 40); event.preventDefault(); return;
     }
     if (event.ctrlKey || event.altKey) return;
-    if (event.key?.toLowerCase() === 'p') { event.preventDefault(); return turnPage(-1); }
-    if (event.key?.toLowerCase() === 'n') { event.preventDefault(); return turnPage(1); }
     if (['+', '=', '-'].includes(event.key)) { event.preventDefault(); return zoom(event.key === '-' ? -1 : 1); }
   });
 
@@ -260,22 +305,35 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     try { status = await metadata(); } catch { return; }
     if (!status.available || selectionIntent !== initialIntent || disposed) return;
     const source = serverSource(fetcher);
-    let success = await controller.select(source);
-    // Readiness may initially be in its two-second quiet period. Finish this
-    // initial open without enabling subsequent automatic refresh by default.
-    while (!success && controller.lastBusy && controller.source === source &&
-           selectionIntent === initialIntent && !disposed) {
-      await new Promise(resolve => win.setTimeout(resolve, 1000));
-      if (selectionIntent !== initialIntent || disposed || controller.active) break;
-      success = await controller.reload();
+    const startupCurrent = () => selectionIntent === initialIntent && !disposed && controller.source === source;
+    initialServerOpen = true;
+    try {
+      let success = await controller.select(source);
+      // Startup owns the first read and quiet-period retries until it finishes.
+      while (!success && controller.lastBusy && startupCurrent() && autoRefreshPreferred) {
+        const generation = startupRefreshGeneration;
+        const retryCurrent = () => startupCurrent() && autoRefreshPreferred && startupRefreshGeneration === generation;
+        await new Promise(resolve => {
+          const timeout = win.setTimeout(resolve, 1000);
+          cancelInitialRetry = () => { win.clearTimeout(timeout); resolve(); };
+        });
+        cancelInitialRetry = null;
+        if (!retryCurrent() || controller.active) break;
+        success = await controller.reload({ guard: retryCurrent });
+      }
+    } finally {
+      initialServerOpen = false;
+      syncAutoRefresh();
     }
   })();
   return { controller, poll, ready,
     dispose() {
       disposed = true; selectionIntent++;
-      poll.setEnabled(false); win.clearInterval(interval); win.clearTimeout(copyTimeout);
+      cancelInitialRetry?.();
+      syncAutoRefresh(); win.clearInterval(interval); win.clearTimeout(copyTimeout);
       for (const remove of listeners) remove();
       controller.epoch++; controller._abort?.abort();
+      panels.dispose();
       if (controller.active) void controller.dispose(controller.active);
     } };
 }

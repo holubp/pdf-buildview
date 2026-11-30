@@ -74,26 +74,33 @@ export class ReloadController {
     const epoch = ++this.epoch;
     this._abort?.abort();
     this._reloading = null;
-    if (!this.active) {
+    // Until a PDF commits, keep the latest attempt retryable. A configured
+    // server remains the retry source while a local replacement is attempted.
+    if (!this.active && this.source?.kind !== 'server') {
       this.source = source;
       this.onSource(source);
     }
     return this.enqueue(() => this.replace(source, epoch, { retain }));
   }
 
-  reload({ guard = () => true } = {}) {
+  reload({ guard } = {}) {
     if (!this.source?.reloadable) {
       this.report(SNAPSHOT_WARNING);
       return Promise.resolve(false);
     }
-    if (this._reloading) return this._reloading;
+    if (this._reloading) {
+      // An explicit reread can share the fetch without inheriting poll opt-out.
+      if (!guard) this._reloading.guard = undefined;
+      return this._reloading.promise;
+    }
     const epoch = this.epoch, source = this.source;
-    const pending = this.enqueue(() => this.replace(source, epoch, {
-      retain: true, guard: () => this.source === source && guard(),
+    const request = { guard };
+    request.promise = this.enqueue(() => this.replace(source, epoch, {
+      retain: true, guard: () => this.source === source && (!request.guard || request.guard()),
     }));
-    this._reloading = pending;
-    pending.finally(() => { if (this._reloading === pending) this._reloading = null; });
-    return pending;
+    this._reloading = request;
+    request.promise.finally(() => { if (this._reloading === request) this._reloading = null; });
+    return request.promise;
   }
 
   async replace(source, epoch, { retain, guard = () => true }) {
@@ -142,21 +149,22 @@ export class ReloadController {
     try { await candidate.destroy?.(); } catch { /* A retired worker cannot invalidate the active document. */ }
   }
 
-  navigate(change) {
+  navigate(change, { guard, reportError = this.report } = {}) {
     const epoch = this.epoch;
+    const current = () => epoch === this.epoch && (!guard || guard());
     return this.enqueue(async () => {
-      if (!this.active || epoch !== this.epoch) return false;
+      if (!this.active || !current()) return false;
       try {
         const before = this.getView();
         const view = { ...before, ...(typeof change === 'function' ? change(before) : change) };
         const candidate = await this.prepare(this.active.bytes, view, this.active);
-        if (epoch !== this.epoch) return false;
+        if (!current()) return false;
         this.commit(candidate, view);
         this.active = { ...candidate, bytes: this.active.bytes };
         // Navigating the retained document must not hide a failed-reload warning.
         return true;
       } catch (error) {
-        this.report(`Could not display this page: ${error.message}`);
+        if (!guard || current()) reportError(`Could not display this page: ${error.message}`);
         return false;
       }
     });

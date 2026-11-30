@@ -53,15 +53,38 @@ rather than opening `index.html` through `file://`.
 | --- | --- |
 | Open PDF | Choose File, drag/drop, or supply a filename to `run.sh` |
 | Re-read current PDF | **R**, without Ctrl/Alt/Shift/Command |
-| Automatic refresh | **Auto-refresh** checkbox; available for the server PDF, initially off |
-| Previous/next page | Buttons, **P/N**, **Ctrl+Left/Right**, or a one-finger horizontal swipe |
+| Automatic refresh | **Auto-refresh** checkbox, on by default for a server PDF |
+| Previous/next page | Buttons, **P/N**, **Page Up/Page Down**, **Ctrl+Left/Right**, or a one-finger horizontal swipe |
+| First/last page | **Home/End** |
+| Browse page previews or bookmarks | **Thumbnails** or **Bookmarks**, then choose a page with a click, **Enter**, or **Space** |
+| Resize navigation column | Drag the divider, or focus it and use **Left/Right** |
 | Zoom | Dropdown, **+ / -**, or two-finger pinch |
 | Coordinate units | **Units** dropdown: **cm** (default), **mm**, **in** |
 | Move crosshair | Mouse, or **Alt+Arrow** in one CSS-pixel increments |
 | Copy coordinates | Click with **Auto-copy** checked |
 | Copy without parentheses | **Shift+click**, including with Auto-copy unchecked |
-| Scroll | Browser scrolling, Arrow/PageUp/PageDown; **Ctrl+Up/Down** scrolls vertically |
+| Scroll | Browser scrolling, arrow keys, or **Ctrl+Up/Down** for vertical scrolling |
 | Help | Help button or **H**; **Esc** closes it |
+
+**P/N**, **Page Up/Page Down**, and **Home/End** navigate the PDF while
+dropdowns, buttons, or checkboxes retain focus. Arrow keys still change a focused
+dropdown option. Text editing keeps its usual shortcuts.
+
+Thumbnails and Bookmarks open independently on the left, with separate scroll
+areas when both panels are open. The shared column starts at 20% of the window
+width and can be resized from 10% to 50%. The arrow keys resize the column in
+five-percentage-point steps when the divider has focus. Deeply nested bookmarks
+can be scrolled horizontally in a narrow panel. The PDF remains scrollable
+beside the panels.
+
+Thumbnails scroll to the current page when opened or when the displayed page
+changes. Scroll the panel to browse other pages. Choosing a thumbnail or an
+internal bookmark goes to that page at the current zoom. Bookmarks preserve
+scroll offsets within the bounds of the destination page. External links and
+PDF actions appear as labels. Open panels stay open when a PDF is reloaded or
+replaced. A newer page choice takes precedence over a bookmark that is still
+resolving. If a focused row is removed, focus moves to the panel. Closing the
+focused panel returns focus to its toolbar button.
 
 All coordinate values have two decimal places and a unit suffix. A normal click
 copies `(2.54cm,5.08cm)`; Shift+click copies `2.54cm,5.08cm`. In inches, those
@@ -92,7 +115,10 @@ position**, regardless of the **Retain viewport** checkbox. That checkbox applie
 to opening a different file. If the replacement has fewer pages or smaller page
 dimensions, page/scroll positions are clamped only as necessary.
 
-Enable **Auto-refresh** to poll the server PDF once per second. The server waits
+**Auto-refresh** polls the server PDF once per second by default. Uncheck it to
+stop automatic retries and polling. The first open can still finish and **R**
+can still re-read the server PDF. File handles and ordinary file selections
+suspend polling and show a disabled checkbox. The server waits
 for at least two seconds without changes to file identity, size, or modification
 time, and checks that the file is unchanged while capturing its bytes. On native
 Windows Python, capture additionally uses a read handle that excludes conflicting
@@ -137,6 +163,7 @@ the old and candidate documents and their rendered pages.
 - `viewer.mjs`: browser events, PDF.js staging, canvases, and viewport state.
 - `viewer-core.mjs`: coordinate formatting, source readers, serialized replacement,
   and automatic-refresh control.
+- `viewer-panels.mjs`: resizable thumbnail and bookmark panels for the displayed PDF.
 - `run.sh`, `server.py`, `file_snapshot.py`: launcher, fixed-source HTTP server,
   and passive readiness/snapshot handling.
 - `pdfjs/`: vendored PDF.js assets; keep the library and worker versions matched.
@@ -149,6 +176,7 @@ node --test tests/*.test.mjs
 sh -n run.sh
 node --check viewer.mjs
 node --check viewer-core.mjs
+node --check viewer-panels.mjs
 python3 -m py_compile server.py file_snapshot.py
 ```
 

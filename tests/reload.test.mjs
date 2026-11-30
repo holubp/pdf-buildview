@@ -164,6 +164,23 @@ test('disabling automatic refresh invalidates an in-flight result', async () => 
   assert.equal(h.displayed, old);
 });
 
+test('selecting a new source invalidates a pending automatic read joined by R', async () => {
+  const h = harness();
+  await h.controller.select(h.source);
+  const gate = deferred();
+  h.source.read = async () => { await gate.promise; return { bytes: pdf('stale'), version: 'v2' }; };
+  const automatic = h.controller.reload({ guard: () => true });
+  await Promise.resolve();
+  const manual = h.controller.reload();
+  const next = { kind: 'handle', reloadable: true, read: async () => ({ bytes: pdf('new-selection'), version: 'new' }) };
+  const selecting = h.controller.select(next);
+  gate.resolve();
+  assert.deepEqual(await Promise.all([automatic, manual, selecting]), [false, false, true]);
+  assert.equal(h.controller.source, next);
+  assert.equal(h.controller.version, 'new');
+  assert.match(new TextDecoder().decode(h.displayed.bytes), /new-selection/);
+});
+
 test('automatic poll skips unchanged version, retries invalid candidate, and never overlaps', async () => {
   const h = harness();
   await h.controller.select(h.source);
@@ -209,4 +226,51 @@ test('R queued during a pending selection cannot restore the preceding source', 
   assert.equal(h.controller.source, next);
   assert.match(new TextDecoder().decode(h.displayed.bytes), /selected-new/);
   assert.equal(h.controller.version, 'new');
+});
+
+test('guarded navigation from an old panel cannot jump a pending replacement document', async () => {
+  const h = harness();
+  await h.controller.select(h.source, { retain: false });
+  const original = h.controller.active.bytes;
+  const read = deferred();
+  const replacing = h.controller.select({
+    kind: 'handle', reloadable: true,
+    read: async () => { await read.promise; return { bytes: pdf('new') }; },
+  });
+  const navigating = h.controller.navigate({ page: 4 }, {
+    guard: () => h.controller.active.bytes === original,
+  });
+  read.resolve();
+  assert.deepEqual(await Promise.all([replacing, navigating]), [true, false]);
+  assert.equal(h.view.page, 1);
+  await h.controller.navigate(view => ({ page: view.page + 1 }));
+  assert.equal(h.view.page, 2);
+});
+
+test('guarded navigation rechecks after staging and reports only current failures locally', async () => {
+  const h = harness();
+  await h.controller.select(h.source);
+  const old = h.displayed;
+  const staged = deferred(), release = deferred();
+  const prepare = h.controller.prepare;
+  h.controller.prepare = async (...args) => {
+    staged.resolve();
+    await release.promise;
+    return prepare(...args);
+  };
+  let current = true;
+  const errors = [];
+  const options = { guard: () => current, reportError: text => errors.push(text) };
+  const pending = h.controller.navigate({ page: 2 }, options);
+  await staged.promise; current = false; release.resolve();
+  assert.equal(await pending, false);
+  assert.equal(h.displayed, old);
+  h.source.read = async () => { throw Error('reload warning'); };
+  await h.controller.reload();
+  const warning = h.warning;
+  h.controller.prepare = async () => { throw Error('staging failed'); };
+  current = true;
+  assert.equal(await h.controller.navigate({ page: 2 }, options), false);
+  assert.match(errors[0], /staging failed/);
+  assert.equal(h.warning, warning);
 });

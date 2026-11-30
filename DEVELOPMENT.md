@@ -14,6 +14,8 @@ optional server PDF source.
 - `viewer-core.mjs` owns source reading, the replacement queue, source/epoch guards,
   automatic-refresh ticks, and physical-unit formatting. UI callbacks are injected
   so tests can exercise state transitions without browser dependencies.
+- `viewer-panels.mjs` owns the left navigation column, lazily mounted thumbnails,
+  and bookmark page resolution for the committed PDF.js document.
 - `file_snapshot.py` observes the fixed published pathname and captures complete
   bytes. Identity includes device, inode, length, and modification/change times;
   its opaque hash is the version reported with the captured bytes.
@@ -33,18 +35,56 @@ succeed; rejected candidates are cleaned up. Navigation renders the retained
 PDF.js document, with no range requests to a changing source.
 
 A queued reload checks both its captured source identity and selection epoch.
-Selection invalidates earlier work; disabling automatic refresh invalidates its
-pending result. Repeated R coalesces pending reads, and rendering remains
-serialized. Failure cannot advance the successful version marker or clear the
-below-page warning. Navigation through the old document also preserves that
-warning. Automatic polling retries the failed version at a paced interval.
+Selection invalidates earlier work. Disabling automatic refresh invalidates
+pending automatic work unless an explicit R has joined the same read. Repeated
+R coalesces pending reads, and rendering remains serialized. A loaded PDF or a
+configured server keeps its source until a replacement commits. With neither,
+the latest selection remains available for a manual retry where supported.
+Failure leaves the successful version marker intact. Navigation through the old
+document also preserves the below-page warning.
+
+Automatic refresh starts on for the server source and polls once per second.
+Startup owns the first read and the automatic retries for HTTP 503. Opting out
+cancels a waiting retry and invalidates an in-flight automatic retry. The first
+open can finish. An R joined to a retry makes the shared read manual. After
+startup releases ownership, enabled polling retries unreadable versions at the
+same interval. The session preference survives rereads and source changes. For
+file handles and snapshots, the checkbox is disabled and polling is suspended.
 
 Reload captures page, zoom, and window/container scroll position independently
 of the new-file Retain viewport option. Replacement page numbers are clamped to
 available pages, and browsers clamp scroll offsets to available dimensions.
 Zoom synchronization uses exact HTML option strings, including `1.0` and `2.0`.
+P/N, Page Up/Page Down, and Home/End navigate with toolbar controls focused.
+The handler cancels the browser default synchronously for any handled page key.
+Relative turns and End use the current document when their queued command runs.
 Coordinates use PDF points (72 per inch), CSS pixels divided by zoom, and exact
 physical-unit factors; DPR affects the drawing buffer, not physical coordinates.
+
+The viewer binds panels to the committed `PDFDocumentProxy` after installing it
+and before retiring the previous document. Page and zoom changes retain panel
+data. Both panels start closed. Thumbnail rendering starts on opening, uses
+fixed 128 CSS-pixel rows and a 576 CSS-pixel maximum viewport, and keeps at most
+eight rows and one asynchronous job. Preview buffers fit a 128 by 96 pixel box.
+CSS scales them to fit the column, which starts at 20% of the window width and
+has a 10% to 50% resize range. Reconciliation retains overlapping rows and
+releases discarded buffers. Before a focused row is removed, focus moves without
+scrolling to a stable control in its panel. Closing a focused panel moves focus
+to its toggle. A discarded render is cancelled, and delayed reads and renders
+check ownership before updating a row.
+
+Bookmarks cache the first successful outline read for the active document and
+resolve destinations on activation. The bundled `isValidExplicitDest()` accepts
+the explicit destination array, including arrays from `getDestination()`.
+Indirect page references are resolved by `getPageIndex()`. The panel uses the
+resulting page number and preserves the existing zoom and scroll offsets. A
+newer explicit page choice invalidates earlier panel navigation at dispatch.
+Queued relative toolbar and keyboard turns still run in order. Closing a panel
+or switching documents also invalidates its pending requests. Bookmark
+resolution checks intent before starting an indirect reference lookup. Panel
+navigation checks document identity, selection epoch and page intent at the
+start of queued work and after staging. A panel error stays in its own status
+element so it cannot overwrite a reload failure.
 
 Readiness requires two seconds of stable observed metadata plus unchanged
 capture metadata. On native Windows, `CreateFileW` excludes write sharing while
@@ -64,6 +104,7 @@ node --test tests/*.test.mjs
 sh -n run.sh
 node --check viewer.mjs
 node --check viewer-core.mjs
+node --check viewer-panels.mjs
 python3 -m py_compile server.py file_snapshot.py tests/test_*.py
 git -c core.whitespace=cr-at-eol diff --check
 ```
@@ -84,16 +125,18 @@ including arguments, returns/yields, and relevant exceptions.
 HTTP and launcher tests use real loopback requests and shell subprocesses. Cygwin
 conversion and Windows handle-boundary tests use stubs/mocks. Two tests for real
 Windows writer/mapping behavior run only under native Windows Python. The real
-PDF.js Node test checks parsing, retained data, and access to an unvisited page
-after disk deletion; it uses an unused DOMMatrix import stub and does not render
-a browser canvas. DOM/UI tests use fakes, with exact zoom options read from HTML.
+PDF.js Node tests check parsing, retained data, access to an unvisited page after
+disk deletion, and outline resolution with the production resolver. They use an
+unused DOMMatrix import stub. DOM/UI tests use fakes, with exact zoom options
+and the initial visibility and accessibility attributes read from HTML.
 
 ## Platform verification still required
 
 Before claiming those platforms verified, check in real Firefox and Chrome:
 
-- Open a multipage PDF through the launcher, navigate/zoom/scroll, then press R or
-  enable Auto-refresh after replacing it; preserve the current view.
+- Open a multipage PDF through the launcher, navigate/zoom/scroll, replace the
+  file, and verify that default Auto-refresh preserves the current view. Opt out
+  and confirm that the next replacement appears only after R.
 - Leave truncated/invalid output, delete/lock the source, and later restore it.
   Confirm a persistent below-page warning, retained navigation to unvisited pages,
   and successful recovery without restarting the viewer.
@@ -101,6 +144,14 @@ Before claiming those platforms verified, check in real Firefox and Chrome:
   and its workaround warning otherwise, picker cancellation, and rapid selection/R.
 - Check all units, click/Shift+click with Auto-copy on/off, real clipboard denial,
   DPR alignment, keyboard controls, and touch pinch/swipe.
+- Use a multipage PDF with portrait and landscape pages, nested bookmarks, and
+  named destinations. Open panels independently and together, browse thumbnails,
+  and select previews and bookmarks by mouse and keyboard. Confirm current-page
+  marking, stable zoom and scroll, and continued use after a failed reload.
+- At desktop and mobile viewport widths, confirm the panels stay left and their
+  lists scroll independently. Drag, cancel and keyboard-resize the divider,
+  checking preview fit, PDF scrolling and crosshair alignment. Confirm Enter and
+  Space activate focused panel buttons and Home and End still navigate the PDF.
 
 Under actual Cygwin, verify quoted Windows and Cygwin paths, spaces/Unicode,
 caller-relative paths, and both Cygwin and existing native Windows Python.

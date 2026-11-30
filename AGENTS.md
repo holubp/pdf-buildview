@@ -12,6 +12,8 @@ Python and Node test suites cover server, source handling, and browser UI logic.
   navigation, zoom, and mouse/keyboard/touch handlers.
 - `viewer-core.mjs`: coordinate conversion, source readers, serialized reloads,
   retained full-document snapshots, and automatic-refresh control.
+- `viewer-panels.mjs`: bounded thumbnails, internal bookmark destinations, and the
+  independently toggled/resizable left navigation column.
 - `run.sh`, `server.py`, `file_snapshot.py`: launcher, local HTTP endpoints, and
   passive readiness/snapshot capture.
 - `tests/`: Python unittest/pytest tests, optional Hypothesis coverage, and Node
@@ -56,6 +58,7 @@ node --test tests/*.test.mjs
 sh -n run.sh
 node --check viewer.mjs
 node --check viewer-core.mjs
+node --check viewer-panels.mjs
 python3 -m py_compile server.py file_snapshot.py
 ```
 
@@ -94,6 +97,39 @@ from syntax checks and disclose any that were not run.
   a probe/close/reopen sequence or require generator cooperation.
 - Keep HTTP scope to the fixed PDF and explicit assets, with no-store PDF/API
   responses. Do not expose a filename query parameter or the PDF's directory.
+
+## Navigation and panel guardrails
+
+- Route P/N, PageUp/PageDown and Home/End before the broad editable-field guard
+  for non-text controls. Cancel handled defaults synchronously; protect actual
+  text entry, contenteditable, composition and reserved modifier combinations.
+  Preserve focus and native arrows, Tab, Space and Enter when unhandled. Tests
+  must use actual control tags/types and observable default cancellation.
+- Enable server polling by default, keep session preference separate from checkbox
+  capability state, and give startup one read/retry owner. Opt-out must also cancel startup
+  retry waits and automatic retries; initial opening is not permission to poll
+  indefinitely while unchecked. Explicit R may promote
+  a joined automatic read, but never bypass source/epoch guards. Preserve the
+  server's initial recovery target without trapping later failed local handles.
+- Bind panel data to the committed PDFDocumentProxy, not its changing active
+  wrapper. Publish only after successful commit; invalidate old work before
+  retiring that PDF. Guard panel navigation inside the queue and after staging.
+- New page choices must invalidate older asynchronous bookmarks across panel,
+  toolbar and keyboard paths without dropping queued relative keypresses. Check
+  intent between destination awaits and after staging.
+- Preserve connected, visible panel focus before virtualizing/resetting focused
+  rows; use a stable in-panel target or visible toggle with preventScroll. Fake
+  DOM removals/hidden ancestry must model native focus loss.
+- Keep thumbnails lazy, sequential and bounded to the visible range; cancel stale
+  renders and release preview buffers. A panel error cannot fail a committed PDF
+  or hide its reload warning. Keep page-only outline actions internal and labels
+  literal; do not execute external URLs or PDF actions.
+- Both panels start closed and occupy a resizable left column, initially 20vw.
+  Enforce hidden states despite author display rules. Keep previews fitted and
+  nested bookmark rows readable through internal horizontal scrolling without
+  expanding the column. Distinguish CSS-contract tests from native layout proof.
+- Every new first-party runtime module must be tracked, explicitly allowed by
+  the local server, and exercised through the HTTP asset/MIME test.
 
 ## Scope and Git
 

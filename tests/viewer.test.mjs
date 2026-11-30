@@ -8,14 +8,20 @@ let createViewer;
 if (readyAPI) ({ createViewer } = await import('../viewer.mjs'));
 const bytes = (body = 'good') => new TextEncoder().encode(`%PDF-1.7\n${body}\n%%EOF\n`);
 const file = (body = 'good') => ({ name: 'test.pdf', type: 'application/pdf', arrayBuffer: async () => bytes(body).buffer });
-const deferred = () => { let resolve; const promise = new Promise(r => resolve = r); return { promise, resolve }; };
+const deferred = () => {
+  let resolve, reject;
+  const promise = new Promise((r, j) => { resolve = r; reject = j; });
+  return { promise, resolve, reject };
+};
 
 class Element {
-  constructor(id = '', tagName = 'DIV') {
-    Object.assign(this, { id, tagName, style: {}, textContent: '', value: '', checked: false,
-      disabled: false, listeners: {}, scrollLeft: 0, scrollTop: 0, clientLeft: 2, clientTop: 2,
+  constructor(id = '', tagName = 'DIV', type = '') {
+    Object.assign(this, { id, tagName, type, style: {}, textContent: '', value: '', checked: false,
+      disabled: false, hidden: false, listeners: {}, scrollLeft: 0, scrollTop: 0, clientLeft: 2, clientTop: 2,
       width: 0, height: 0, options: [], children: [] });
-    this.context = { setTransform() {}, clearRect() {}, setLineDash() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
+    this.attributes = new Map();
+    this.style.setProperty = (name, value) => { this.style[name] = value; };
+    this.context = { canvas: this, setTransform() {}, clearRect() {}, setLineDash() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
       drawImage: canvas => { this.drawn = canvas; } };
   }
   get value() { return this._value; }
@@ -25,50 +31,157 @@ class Element {
   }
   addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
   removeEventListener(name, fn) { this.listeners[name] = this.listeners[name]?.filter(x => x !== fn); }
-  async emit(name, event = {}) { await Promise.all((this.listeners[name] || []).map(fn => fn({ target: this, preventDefault() {}, ...event }))); }
+  dispatch(name, properties = {}) {
+    const event = { target: this, defaultPrevented: false, preventDefaultCalls: 0,
+      preventDefault() { this.defaultPrevented = true; this.preventDefaultCalls++; },
+      ...properties };
+    const finished = Promise.all((this.listeners[name] || []).map(fn => fn(event)));
+    return { event, finished };
+  }
+  async emit(name, properties) {
+    const { event, finished } = this.dispatch(name, properties);
+    await finished;
+    return event;
+  }
   click() { this.clicked = true; }
   getContext() { return this.context; }
   getBoundingClientRect() { return { left: 10, top: 20, width: parseFloat(this.style.width || 300) + 4, height: parseFloat(this.style.height || 300) + 4 }; }
-  appendChild(child) { this.children.push(child); if (child.tagName === 'OPTION') this.options.push(child); return child; }
+  get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
+  set textContent(value) { this._text = value; this.replaceChildren(); }
+  setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  getAttribute(name) { return this.attributes.get(name) ?? null; }
+  removeAttribute(name) { this.attributes.delete(name); }
+  get firstChild() { return this.children[0] ?? null; }
+  get isConnected() {
+    return this === this.ownerDocument?.body || Boolean(this.parentElement?.isConnected);
+  }
+  get isVisible() {
+    return this.isConnected && !this.hidden && (this.parentElement?.isVisible ?? true);
+  }
+  get hidden() { return this._hidden; }
+  set hidden(value) {
+    this._hidden = value;
+    if (value) this.clearFocus();
+  }
+  contains(element) {
+    for (let node = element; node; node = node.parentElement) if (node === this) return true;
+    return false;
+  }
+  clearFocus() {
+    const doc = this.ownerDocument;
+    if (doc && this.contains(doc.activeElement)) doc.activeElement = doc.body;
+  }
+  focus(options) {
+    if (!this.isVisible) return;
+    this.focusOptions = options;
+    this.ownerDocument.activeElement = this;
+  }
+  appendChild(child) { return this.insertBefore(child, null); }
+  insertBefore(child, next) {
+    child.remove();
+    const index = next === null ? this.children.length : this.children.indexOf(next);
+    this.children.splice(index, 0, child); child.parentElement = this;
+    if (child.tagName === 'OPTION') this.options.push(child);
+    return child;
+  }
+  append(...children) { for (const child of children) this.appendChild(child); }
+  remove() {
+    const parent = this.parentElement;
+    if (parent) {
+      this.clearFocus();
+      parent.children.splice(parent.children.indexOf(this), 1);
+    }
+    this.parentElement = null;
+  }
+  replaceChildren(...children) {
+    for (const child of [...(this.children || [])]) child.remove();
+    this.children = [];
+    this.append(...children);
+  }
+  setPointerCapture(id) { this.capturedPointer = id; }
+  hasPointerCapture(id) { return this.capturedPointer === id; }
+  releasePointerCapture(id) { if (this.capturedPointer === id) this.capturedPointer = null; }
 }
 
-function setup({ server = false, picker, metadata, clipboardError = false, dpr = 2 } = {}) {
+function setup({ server = false, picker, metadata, pdfResponse, clipboardError = false, dpr = 2,
+  innerWidth = 1200, configurePDF } = {}) {
   assert.ok(readyAPI, 'browser integration is missing');
   const names = ['fileInput', 'openFile', 'prevPage', 'nextPage', 'zoomSelect', 'unitSelect', 'autoCopy', 'autoRefresh',
     'retainViewport', 'helpBtn', 'helpOverlay', 'canvasContainer', 'canvasWrapper', 'pdfCanvas', 'overlayCanvas',
     'pageIndicator', 'coordinates', 'tooltip', 'reloadStatus', 'copyStatus'];
   const nodes = Object.fromEntries(names.map(id => [id, new Element(id)]));
-  nodes.zoomSelect.tagName = 'SELECT';
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  const zoomMarkup = html.match(/<select id="zoomSelect"[^>]*>([\s\S]*?)<\/select>/)[1];
-  nodes.zoomSelect.options = [...zoomMarkup.matchAll(/<option value="([^"]+)"/g)].map(match => ({ value: match[1] }));
+  for (const id of ['navigationColumn', 'navigationResize', 'thumbnailsToggle', 'thumbnailsPanel',
+    'thumbnailsViewport', 'thumbnailsRows', 'thumbnailsStatus', 'bookmarksToggle',
+    'bookmarksPanel', 'bookmarksList', 'bookmarksStatus']) {
+    if (html.includes(`id="${id}"`)) nodes[id] = new Element(id);
+  }
+  for (const [id, element] of Object.entries(nodes)) {
+    const [, tag, attributes] = html.match(new RegExp(`<(\\w+)([^>]* id="${id}"[^>]*)>`));
+    element.tagName = tag.toUpperCase();
+    element.type = attributes.match(/\btype="([^"]+)"/)?.[1] || { button: 'submit', select: 'select-one' }[tag] || '';
+    element.hidden = /\bhidden(?:\s|$)/.test(attributes);
+    for (const [, name, value] of attributes.matchAll(/\s((?:aria-[\w-]+)|role|tabindex)="([^"]+)"/g)) {
+      element.setAttribute(name, value);
+    }
+    if (tag === 'select') {
+      const markup = html.match(new RegExp(`<select[^>]* id="${id}"[^>]*>([\\s\\S]*?)<\\/select>`))[1];
+      element.options = [...markup.matchAll(/<option value="([^"]+)"/g)].map(match => ({ value: match[1] }));
+    }
+  }
   nodes.zoomSelect.value = '1.5'; nodes.unitSelect.value = 'cm';
   nodes.autoCopy.checked = true; nodes.retainViewport.checked = true;
   const doc = new Element();
+  doc.body = new Element('', 'BODY');
+  doc.activeElement = doc.body;
+  const owned = element => Object.assign(element, { ownerDocument: doc });
+  [doc.body, ...Object.values(nodes)].forEach(owned);
+  doc.body.append(...Object.values(nodes));
+  nodes.navigationColumn.append(nodes.thumbnailsPanel, nodes.bookmarksPanel);
+  nodes.thumbnailsPanel.append(nodes.thumbnailsStatus, nodes.thumbnailsViewport);
+  nodes.thumbnailsViewport.append(nodes.thumbnailsRows);
+  nodes.bookmarksPanel.append(nodes.bookmarksStatus, nodes.bookmarksList);
   doc.getElementById = id => nodes[id];
-  doc.createElement = name => new Element('', name.toUpperCase());
-  const timers = new Map(); let timerId = 0;
+  doc.createElement = name => owned(new Element('', name.toUpperCase()));
+  if (nodes.thumbnailsViewport) nodes.thumbnailsViewport.clientHeight = 576;
+  const timers = new Map(); let timerId = 0, intervalId;
   const win = new Element();
-  Object.assign(win, { devicePixelRatio: dpr, scrollX: 31, scrollY: 419,
+  Object.assign(win, { innerWidth, devicePixelRatio: dpr, scrollX: 31, scrollY: 419,
     scrollTo(x, y) { this.scrollX = x; this.scrollY = y; },
     scrollBy(x, y) { this.scrollX += x; this.scrollY += y; },
-    setTimeout(fn) { timers.set(++timerId, fn); return timerId; }, clearTimeout(id) { timers.delete(id); },
-    setInterval(fn, delay) { assert.equal(delay, 1000); timers.set(++timerId, fn); return timerId; }, clearInterval(id) { timers.delete(id); },
+    setTimeout(fn) {
+      const id = ++timerId;
+      timers.set(id, () => { timers.delete(id); return fn(); });
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    setInterval(fn, delay) {
+      assert.equal(delay, 1000);
+      intervalId = ++timerId;
+      timers.set(intervalId, fn);
+      return intervalId;
+    },
+    clearInterval(id) { timers.delete(id); },
     showOpenFilePicker: picker,
   });
-  const copied = [], documents = [], renders = [];
+  const copied = [], documents = [], renders = [], pageReads = [], outlineReads = [];
   const nav = { clipboard: { async writeText(text) { if (clipboardError) throw Error('permission denied'); copied.push(text); } } };
-  const pdfjsLib = { GlobalWorkerOptions: {}, getDocument({ data }) {
+  const pdfjsLib = { GlobalWorkerOptions: {},
+    isValidExplicitDest: destination => destination?.length === 2 && destination[1]?.name === 'Fit',
+    getDocument({ data }) {
     const body = new TextDecoder().decode(data);
     const pdf = { body, destroyed: false, numPages: body.includes('short') ? 1 : 4,
+      async getOutline() { outlineReads.push(this); return null; },
       async getPage(page) {
         if (this.destroyed) throw Error('retired document used');
+        pageReads.push({ page, body });
         return { getViewport: ({ scale }) => ({ width: 300 * scale, height: 400 * scale }),
           render({ canvasContext, viewport, transform }) {
             renders.push({ page, viewport, transform, body });
             return { promise: body.includes('bad-render') ? Promise.reject(Error('render failed')) : Promise.resolve() };
           } };
       } };
+    configurePDF?.(pdf);
     documents.push(pdf);
     return { promise: body.includes('bad-load') ? Promise.reject(Error('invalid PDF')) : Promise.resolve(pdf),
       async destroy() { pdf.destroyed = true; } };
@@ -78,13 +191,21 @@ function setup({ server = false, picker, metadata, clipboardError = false, dpr =
   const fetcher = async (url, options) => {
     requests.push({ url, options });
     if (url === '/api/source') return { ok: server, json: async () => metadata ? metadata() : ({ available: server, ready: true, version }) };
-    return { ok: true, headers: { get: () => version }, arrayBuffer: async () => bytes(body).buffer };
+    const response = { ok: true, headers: { get: () => version }, arrayBuffer: async () => bytes(body).buffer };
+    return pdfResponse ? pdfResponse(response) : response;
   };
   const app = createViewer({ pdfjsLib, doc, win, nav, fetcher });
-  return { app, nodes, doc, win, copied, documents, renders, timers, requests,
+  return { app, nodes, doc, win, copied, documents, renders, timers, requests, pageReads, outlineReads,
     setServer(next, v) { body = next; version = v; },
     async choose(body = 'local-good') { nodes.fileInput.files = [file(body)]; await nodes.fileInput.emit('change'); },
-    async key(key, properties = {}) { await doc.emit('keydown', { key, target: { tagName: 'BODY' }, ...properties }); } };
+    pdfRequests() { return requests.filter(request => request.url === '/api/pdf'); },
+    tick() { return timers.get(intervalId)?.(); },
+    retry() {
+      const retry = [...timers.entries()].find(([id]) => id !== intervalId);
+      assert.ok(retry, 'initial read should schedule a paced retry');
+      return retry[1]();
+    },
+    key(key, properties = {}) { return doc.emit('keydown', { key, target: doc.activeElement, ...properties }); } };
 }
 
 test('click uses its own position; Shift bypasses auto-copy and removes parentheses', async () => {
@@ -169,6 +290,29 @@ test('persistent picker calls getFile for every R; cancellation keeps source', a
   h.app.dispose();
 });
 
+test('R can retry a failed first handle after a failed ordinary file selection', async () => {
+  let reads = 0, accessible = false;
+  const handle = { async getFile() {
+    reads++;
+    if (!accessible) throw Error('file unavailable');
+    return file('recovered-handle');
+  } };
+  const h = setup({ picker: async () => [handle] });
+  await h.app.ready;
+  await h.choose('bad-load');
+  assert.equal(h.app.controller.active, null);
+  await h.nodes.openFile.emit('click');
+  assert.equal(reads, 1);
+  assert.match(h.nodes.reloadStatus.textContent, /file unavailable/);
+  accessible = true;
+  assert.equal((await h.key('r')).defaultPrevented, true);
+  assert.equal(reads, 2);
+  assert.equal(h.app.controller.source.kind, 'handle');
+  assert.match(h.renders.at(-1).body, /recovered-handle/);
+  assert.equal(h.nodes.reloadStatus.textContent, '');
+  h.app.dispose();
+});
+
 test('unsupported picker uses ordinary chooser and R explains workaround below page', async () => {
   const h = setup(); await h.app.ready;
   await h.nodes.openFile.emit('click'); assert.equal(h.nodes.fileInput.clicked, true);
@@ -190,29 +334,121 @@ test('late bootstrap metadata cannot override user-selected file', async () => {
   h.app.dispose();
 });
 
-test('automatic refresh checkbox is initially off and corrupt output keeps warning across ticks', async () => {
+test('automatic refresh starts enabled and retries corrupt output at the same version', async () => {
   const h = setup({ server: true }); await h.app.ready;
   assert.equal(h.nodes.autoRefresh.disabled, false);
-  assert.equal(h.nodes.autoRefresh.checked, false);
-  h.nodes.autoRefresh.checked = true; await h.nodes.autoRefresh.emit('change');
+  assert.equal(h.nodes.autoRefresh.checked, true);
+  await h.tick();
+  assert.equal(h.pdfRequests().length, 1, 'an unchanged version needs no reread');
   h.setServer('bad-render', 'v2');
-  await h.app.poll.tick(); await h.app.poll.tick();
+  await h.tick(); await h.tick();
+  assert.equal(h.pdfRequests().length, 3);
   assert.equal(h.app.controller.version, 'v1');
   assert.match(h.nodes.reloadStatus.textContent, /Reload failed/);
-  h.setServer('fixed', 'v2'); await h.app.poll.tick();
+  h.setServer('fixed', 'v2'); await h.tick();
+  assert.equal(h.pdfRequests().length, 4);
   assert.equal(h.app.controller.version, 'v2');
+  assert.equal(h.nodes.autoRefresh.checked, true);
   assert.equal(h.nodes.reloadStatus.textContent, '');
-  await h.choose();
-  assert.equal(h.nodes.autoRefresh.disabled, true);
-  assert.equal(h.nodes.autoRefresh.checked, false);
   h.app.dispose();
 });
 
-test('initial invalid PDF keeps chooser and R recovery available', async () => {
+test('opt-out invalidates an in-flight poll and survives rereads and source changes', async () => {
+  const waiting = deferred(), reading = deferred();
+  const h = setup({ server: true, pdfResponse: response => {
+    if (response.headers.get() !== 'pending') return response;
+    reading.resolve();
+    return waiting.promise.then(() => response);
+  } });
+  await h.app.ready;
+  assert.equal(h.nodes.autoRefresh.checked, true);
+  const server = h.app.controller.source;
+  h.setServer('pending', 'pending');
+  const tick = h.tick();
+  await reading.promise;
+  h.nodes.autoRefresh.checked = false;
+  await h.nodes.autoRefresh.emit('change');
+  waiting.resolve();
+  await tick;
+  assert.equal(h.app.controller.version, 'v1');
+  h.setServer('bad-load', 'v2'); await h.key('r');
+  assert.match(h.nodes.reloadStatus.textContent, /Reload failed/);
+  assert.equal(h.nodes.autoRefresh.checked, false);
+  h.setServer('updated', 'v2'); await h.key('r');
+  assert.equal(h.app.controller.version, 'v2');
+  assert.equal(h.nodes.autoRefresh.checked, false);
+  await h.choose();
+  await h.app.controller.select(server);
+  assert.equal(h.nodes.autoRefresh.disabled, false);
+  assert.equal(h.nodes.autoRefresh.checked, false);
+  h.setServer('should not poll', 'v3');
+  const count = h.requests.length;
+  await h.tick();
+  assert.equal(h.requests.length, count);
+  h.app.dispose();
+});
+
+test('manual R joined to a pending poll commits even after opting out', async () => {
+  const reading = deferred(), waiting = deferred();
+  const h = setup({ server: true, pdfResponse: response => {
+    if (response.headers.get() === 'v1') return response;
+    reading.resolve();
+    return waiting.promise.then(() => response);
+  } });
+  await h.app.ready;
+  h.setServer('manually-requested', 'v2');
+  const tick = h.tick();
+  await reading.promise;
+  const manual = h.key('r');
+  h.nodes.autoRefresh.checked = false;
+  await h.nodes.autoRefresh.emit('change');
+  waiting.resolve();
+  const [, event] = await Promise.all([tick, manual]);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(h.app.controller.version, 'v2');
+  assert.match(h.renders.at(-1).body, /manually-requested/);
+  assert.equal(h.nodes.autoRefresh.checked, false);
+  assert.equal(h.pdfRequests().length, 2);
+  h.app.dispose();
+});
+
+test('failed selection retains the server document and polling; file sources suspend it', async () => {
+  const h = setup({ server: true, picker: async () => [{ getFile: async () => file('handle') }] });
+  await h.app.ready;
+  const server = h.app.controller.source;
+  const original = h.nodes.pdfCanvas.drawn;
+  await h.choose('bad-load');
+  assert.equal(h.app.controller.source, server);
+  assert.equal(h.nodes.pdfCanvas.drawn, original);
+  assert.equal(h.nodes.autoRefresh.checked, true);
+  h.setServer('updated', 'v2'); await h.tick();
+  assert.equal(h.app.controller.version, 'v2');
+  for (const select of [() => h.choose(), () => h.nodes.openFile.emit('click')]) {
+    await select();
+    assert.equal(h.nodes.autoRefresh.disabled, true);
+    assert.equal(h.nodes.autoRefresh.checked, false);
+    const count = h.requests.length;
+    await h.tick();
+    assert.equal(h.requests.length, count);
+    await h.app.controller.select(server);
+    assert.equal(h.nodes.autoRefresh.disabled, false);
+    assert.equal(h.nodes.autoRefresh.checked, true);
+  }
+  h.app.dispose();
+});
+
+test('initial invalid PDF keeps polling and recovers at the same version after a failed selection', async () => {
   const h = setup({ server: true }); h.setServer('bad-load', 'v1'); await h.app.ready;
   assert.match(h.nodes.reloadStatus.textContent, /Reload failed/);
   assert.equal(h.nodes.autoRefresh.disabled, false);
-  h.setServer('fixed', 'v2'); await h.key('r');
+  assert.equal(h.nodes.autoRefresh.checked, true);
+  const server = h.app.controller.source;
+  await h.choose('bad-load');
+  assert.equal(h.app.controller.source, server);
+  assert.equal(h.nodes.autoRefresh.checked, true);
+  h.setServer('fixed', 'v1'); await h.tick();
+  assert.equal(h.pdfRequests().length, 2);
+  assert.equal(h.app.controller.version, 'v1');
   assert.equal(h.nodes.reloadStatus.textContent, '');
   h.app.dispose();
 });
@@ -230,6 +466,93 @@ test('rapid navigation increments pages rather than reusing stale page numbers',
   const h = setup(); await h.app.ready; await h.choose();
   await Promise.all([h.key('n'), h.key('n'), h.key('n')]);
   assert.match(h.nodes.pageIndicator.textContent, /4.*4/);
+  h.app.dispose();
+});
+
+test('page shortcuts consume defaults across nontext controls and keep focus and zoom', async () => {
+  const h = setup({ server: true }); await h.app.ready;
+  const { zoomSelect, unitSelect, autoRefresh, autoCopy, retainViewport, openFile,
+    prevPage, nextPage, helpBtn, pdfCanvas } = h.nodes;
+  zoomSelect.value = '2.0'; await zoomSelect.emit('change');
+  unitSelect.value = 'mm';
+  for (const target of [zoomSelect, unitSelect, autoRefresh, autoCopy, retainViewport,
+    openFile, prevPage, nextPage, helpBtn, pdfCanvas, h.doc.body]) {
+    target.focus();
+    for (const [key, page] of [
+      ['N', 2], ['P', 1], ['PageDown', 2], ['PageUp', 1], ['End', 4], ['Home', 1],
+      ['p', 1], ['PageUp', 1], ['End', 4], ['n', 4], ['PageDown', 4], ['Home', 1],
+    ]) {
+      const { event, finished } = h.doc.dispatch('keydown', { key, target: h.doc.activeElement });
+      assert.equal(event.defaultPrevented, true, `${key} at ${target.id || target.tagName}`);
+      await finished;
+      assert.equal(h.nodes.pageIndicator.textContent, `Page ${page} / 4`);
+      assert.equal(h.doc.activeElement, target);
+      assert.equal(zoomSelect.value, '2.0');
+      assert.equal(unitSelect.value, 'mm');
+      assert.deepEqual([autoRefresh.checked, autoCopy.checked, retainViewport.checked], [true, true, true]);
+    }
+  }
+  h.app.dispose();
+});
+
+test('page shortcuts preserve native control behavior, text editing and modifier combinations', async () => {
+  const h = setup(); await h.app.ready;
+  const { zoomSelect, unitSelect, pageIndicator, autoCopy, nextPage } = h.nodes;
+  zoomSelect.focus();
+  for (const key of ['n', 'p', 'PageDown', 'PageUp', 'End', 'Home']) {
+    assert.equal((await h.key(key)).defaultPrevented, false, `${key} without a PDF`);
+  }
+  await h.choose();
+  await h.key('n'); // Page 2 makes either direction and either jump observable.
+  unitSelect.value = 'mm';
+  for (const target of [zoomSelect, unitSelect, autoCopy, nextPage]) {
+    for (const key of ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab', ' ', 'Enter']) {
+      assert.equal((await h.key(key, { target })).defaultPrevented, false, `${key} at ${target.id}`);
+      assert.equal(pageIndicator.textContent, 'Page 2 / 4');
+    }
+  }
+  for (const target of [new Element('', 'INPUT', 'text'), new Element('', 'INPUT', 'search'),
+    new Element('', 'TEXTAREA'), { tagName: 'DIV', isContentEditable: true },
+    // HTMLElement.isContentEditable also returns true for descendants.
+    { tagName: 'SPAN', isContentEditable: true },
+    { tagName: 'path', parentElement: { tagName: 'svg', parentElement: { isContentEditable: true } } }]) {
+    for (const key of ['n', 'p', 'PageDown', 'PageUp', 'End', 'Home']) {
+      assert.equal((await h.key(key, { target })).defaultPrevented, false, `${key} at ${target.tagName}`);
+      assert.equal(pageIndicator.textContent, 'Page 2 / 4');
+    }
+  }
+  for (const key of ['n', 'p', 'PageDown', 'PageUp', 'End', 'Home']) {
+    for (const properties of [{ ctrlKey: true }, { metaKey: true }, { altKey: true },
+      { isComposing: true }, { defaultPrevented: true }]) {
+      const event = await h.key(key, properties);
+      assert.equal(event.preventDefaultCalls, 0, `${key} with ${Object.keys(properties)[0]}`);
+      assert.equal(pageIndicator.textContent, 'Page 2 / 4');
+    }
+  }
+  for (const key of ['PageDown', 'PageUp', 'End', 'Home']) {
+    assert.equal((await h.key(key, { shiftKey: true })).defaultPrevented, false);
+    assert.equal(pageIndicator.textContent, 'Page 2 / 4');
+  }
+  assert.equal(zoomSelect.value, '1.5');
+  assert.equal(unitSelect.value, 'mm');
+  assert.equal(autoCopy.checked, true);
+  assert.equal((await h.key('N', { shiftKey: true })).defaultPrevented, true);
+  assert.equal(pageIndicator.textContent, 'Page 3 / 4');
+  assert.equal((await h.key('ArrowLeft', { ctrlKey: true })).defaultPrevented, false, 'select keeps its existing scope');
+  h.doc.body.focus();
+  assert.equal((await h.key('ArrowLeft', { ctrlKey: true })).defaultPrevented, true);
+  assert.equal(pageIndicator.textContent, 'Page 2 / 4');
+  assert.equal((await h.key('ArrowRight', { ctrlKey: true })).defaultPrevented, true);
+  assert.equal(pageIndicator.textContent, 'Page 3 / 4');
+  h.app.dispose();
+});
+
+test('queued End uses the last page of the document active at execution', async () => {
+  const h = setup(); await h.app.ready; await h.choose('short');
+  const choosing = h.choose('long');
+  const ending = h.key('End');
+  await Promise.all([choosing, ending]);
+  assert.equal(h.nodes.pageIndicator.textContent, 'Page 4 / 4');
   h.app.dispose();
 });
 
@@ -252,33 +575,133 @@ test('Ctrl+R and editable field shortcuts leave file source untouched', async ()
   h.app.dispose();
 });
 
-test('initial quiet-period response retries the first open without enabling auto-refresh', async () => {
-  const h = setup({ server: true });
-  // The real server returns 503 while its first quiet period is running.
-  // Replace the source reader at the network boundary for this test.
-  let reads = 0;
-  const original = h.app.controller.select.bind(h.app.controller);
-  h.app.controller.select = (source, options) => {
-    const read = source.read;
-    source.read = async signal => {
-      reads++;
-      if (reads === 1) throw Object.assign(Error('still being written'), { busy: true });
-      return read(signal);
-    };
-    return original(source, options);
-  };
-  // Flush startup until its retry timer has been registered.
-  for (let n = 0; n < 12; n++) await Promise.resolve();
-  assert.match(h.nodes.reloadStatus.textContent, /Reload failed/);
-  // Timer 1 is the poll interval; the subsequent timeout finishes initial open.
-  const retry = [...h.timers.entries()].find(([id]) => id !== 1);
-  assert.ok(retry, 'initial read should schedule a paced retry');
-  retry[1]();
-  await h.app.ready;
-  assert.equal(reads, 2);
-  assert.equal(h.nodes.reloadStatus.textContent, '');
-  assert.equal(h.nodes.autoRefresh.checked, false);
+test('an interval tick during a slow initial read makes no additional requests', async () => {
+  const waiting = deferred(), reading = deferred();
+  const h = setup({ server: true, pdfResponse: response => {
+    reading.resolve();
+    return waiting.promise.then(() => response);
+  } });
+  await reading.promise;
+  assert.equal(h.nodes.autoRefresh.disabled, false);
+  const checkedDuringRead = h.nodes.autoRefresh.checked;
+  const tick = h.tick();
+  waiting.resolve();
+  await Promise.all([h.app.ready, tick]);
+  assert.equal(h.pdfRequests().length, 1);
+  assert.equal(h.requests.length, 2, 'only discovery and the initial PDF read');
+  assert.equal(checkedDuringRead, true);
   h.app.dispose();
+});
+
+test('startup owns quiet-period retries and hands off to default polling', async () => {
+  let busy = true;
+  const h = setup({ server: true, pdfResponse: response => {
+    if (!busy) return response;
+    return { ok: false, status: 503, text: async () => 'still being written' };
+  } });
+  // Wait for startup to process the response and schedule its timeout.
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(h.nodes.reloadStatus.textContent, /Reload failed/);
+  assert.equal(h.pdfRequests().length, 1);
+  const tick = h.tick();
+  busy = false;
+  h.retry();
+  await Promise.all([h.app.ready, tick]);
+  assert.equal(h.pdfRequests().length, 2);
+  assert.equal(h.requests.length, 3, 'startup needs only discovery and its two PDF reads');
+  h.setServer('updated', 'v2'); await h.tick();
+  assert.equal(h.pdfRequests().length, 3);
+  assert.equal(h.app.controller.version, 'v2');
+  assert.equal(h.nodes.reloadStatus.textContent, '');
+  assert.equal(h.nodes.autoRefresh.checked, true);
+  h.app.dispose();
+});
+
+test('startup opt-out cancels a busy wait, allows R, and hands off when re-enabled', async () => {
+  let busy = true;
+  const h = setup({ server: true, pdfResponse: response => busy ? {
+    ok: false, status: 503, text: async () => 'busy',
+  } : response });
+  await settlePanels();
+  assert.equal(h.pdfRequests().length, 1);
+  assert.equal(h.timers.size, 2);
+  const { autoRefresh } = h.nodes;
+  assert.equal(autoRefresh.checked, true);
+  autoRefresh.checked = false;
+  await autoRefresh.emit('change');
+  assert.equal(h.timers.size, 1, 'the startup retry timer was removed, leaving only the interval');
+  await h.app.ready;
+  busy = false;
+  await h.tick();
+  assert.equal(h.pdfRequests().length, 1);
+  assert.equal(h.app.controller.active, null);
+  await h.key('r');
+  assert.equal(h.pdfRequests().length, 2);
+  assert.equal(h.app.controller.version, 'v1');
+  assert.equal(autoRefresh.checked, false);
+  h.setServer('updated', 'v2');
+  autoRefresh.checked = true;
+  await autoRefresh.emit('change');
+  assert.equal(h.app.controller.version, 'v2');
+  assert.equal(h.pdfRequests().length, 3);
+  h.app.dispose();
+});
+
+for (const joined of [false, true]) {
+  test(`startup opt-out ${joined ? 'honors joined R' : 'invalidates an automatic retry already reading'}`, async () => {
+    const started = deferred(), release = deferred();
+    let attempts = 0;
+    const h = setup({ server: true, pdfResponse: async response => {
+      if (++attempts === 1) return { ok: false, status: 503, text: async () => 'busy' };
+      if (attempts === 2) { started.resolve(); await release.promise; }
+      return response;
+    } });
+    await settlePanels();
+    h.retry();
+    await started.promise;
+    const manual = joined ? h.key('r') : undefined;
+    h.nodes.autoRefresh.checked = false;
+    await h.nodes.autoRefresh.emit('change');
+    release.resolve();
+    await Promise.all([h.app.ready, manual]);
+    assert.equal(h.pdfRequests().length, 2, 'R shares the current read');
+    assert.equal(h.app.controller.version, joined ? 'v1' : null);
+    assert.equal(h.nodes.autoRefresh.checked, false);
+    await h.tick();
+    assert.equal(h.pdfRequests().length, 2);
+    h.setServer('updated', 'v2');
+    h.nodes.autoRefresh.checked = true;
+    await h.nodes.autoRefresh.emit('change');
+    assert.equal(h.app.controller.version, 'v2');
+    h.app.dispose();
+  });
+}
+
+test('disposal cancels a pending initial quiet-period retry', async () => {
+  const h = setup({ server: true, pdfResponse: () => ({ ok: false, status: 503, text: async () => 'busy' }) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.timers.size, 2);
+  h.app.dispose();
+  assert.equal(h.timers.size, 0);
+  await h.app.ready;
+  assert.equal(h.pdfRequests().length, 1);
+  assert.equal(h.app.controller.active, null);
+});
+
+test('disposal rejects a pending first read and stops the poll timer', async () => {
+  const waiting = deferred(), reading = deferred();
+  const h = setup({ server: true, pdfResponse: response => {
+    reading.resolve();
+    return waiting.promise.then(() => response);
+  } });
+  await reading.promise;
+  h.app.dispose();
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.pdfRequests()[0].options.signal.aborted, true);
+  waiting.resolve();
+  await h.app.ready;
+  assert.equal(h.pdfRequests().length, 1);
+  assert.equal(h.app.controller.active, null);
 });
 
 test('failed zoom staging keeps active zoom and restores its dropdown value', async () => {
@@ -315,5 +738,537 @@ test('integer zooms retain their exact HTML option spelling after rendering', as
     await h.nodes.zoomSelect.emit('change');
     assert.equal(h.nodes.zoomSelect.value, value);
   }
+  h.app.dispose();
+});
+
+const descendants = element => element.children.flatMap(child => [child, ...descendants(child)]);
+const findText = (element, text) => descendants(element).find(child => child.textContent === text && child.tagName === 'BUTTON');
+const settlePanels = () => new Promise(resolve => setImmediate(resolve));
+const fit = page => [page, { name: 'Fit' }];
+
+function assertPanelFocus(doc, panel) {
+  const focused = doc.activeElement;
+  assert.ok(focused.isConnected && focused.isVisible && panel.contains(focused),
+    'focus remains on a connected, visible control inside the panel');
+  assert.ok(focused.tagName === 'BUTTON' || focused.getAttribute('tabindex') !== null);
+  assert.equal(focused.focusOptions?.preventScroll, true);
+}
+
+test('thumbnail virtualization gives a focused discarded row a visible in-panel fallback', async () => {
+  const h = setup({ configurePDF(pdf) { pdf.numPages = 100; } });
+  await h.app.ready; await h.choose();
+  const { thumbnailsToggle, thumbnailsPanel, thumbnailsRows, pageIndicator } = h.nodes;
+  await thumbnailsToggle.emit('click'); await settlePanels();
+  const first = findText(thumbnailsRows, '1');
+  first.focus();
+  await h.key('End');
+  assert.equal(pageIndicator.textContent, 'Page 100 / 100');
+  assert.equal(first.isConnected, false);
+  assertPanelFocus(h.doc, thumbnailsPanel);
+  await h.key('Home');
+  assert.equal(pageIndicator.textContent, 'Page 1 / 100');
+  assertPanelFocus(h.doc, thumbnailsPanel);
+  h.app.dispose();
+});
+
+for (const panel of ['thumbnails', 'bookmarks']) {
+  test(`${panel} replacement and closing keep focus available when a focused row disappears`, async () => {
+    const h = setup({ configurePDF(pdf) {
+      pdf.getOutline = async () => pdf.numPages === 1 ? [] : [{ title: 'Fourth', dest: fit(3), items: [] }];
+    } });
+    await h.app.ready; await h.choose();
+    const toggle = h.nodes[`${panel}Toggle`], section = h.nodes[`${panel}Panel`];
+    const list = panel === 'thumbnails' ? h.nodes.thumbnailsRows : h.nodes.bookmarksList;
+    await toggle.emit('click'); await settlePanels();
+    const fourth = findText(list, panel === 'thumbnails' ? '4' : 'Fourth');
+    fourth.focus();
+    await h.choose('short'); await settlePanels();
+    assert.equal(fourth.isConnected, false);
+    assertPanelFocus(h.doc, section);
+    await toggle.emit('click');
+    assert.equal(h.doc.activeElement, toggle);
+    assert.ok(toggle.isConnected && toggle.isVisible);
+    assert.equal(toggle.focusOptions?.preventScroll, true);
+    await toggle.emit('click'); await settlePanels();
+    h.nodes.zoomSelect.focus();
+    await h.choose(); await settlePanels();
+    await toggle.emit('click');
+    assert.equal(h.doc.activeElement, h.nodes.zoomSelect, 'replacing or closing a panel does not steal outside focus');
+    h.app.dispose();
+  });
+}
+
+for (const [name, choosePage, expected] of [
+  ['thumbnail', h => findText(h.nodes.thumbnailsRows, '2').emit('click'), 2],
+  ['Next button', h => h.nodes.nextPage.emit('click'), 2],
+  ['two relative keys', h => Promise.all([h.key('n'), h.key('PageDown')]), 3],
+  ['Home', h => h.key('Home'), 1],
+]) {
+  test(`a deferred bookmark cannot undo a later ${name} choice`, async () => {
+    const destination = deferred();
+    let referenceReads = 0;
+    const h = setup({ configurePDF(pdf) {
+      pdf.getOutline = async () => [{ title: 'Slow', dest: 'late', items: [] }];
+      pdf.getDestination = () => destination.promise;
+      pdf.getPageIndex = async () => { referenceReads++; return 3; };
+    } });
+    await h.app.ready; await h.choose();
+    const { thumbnailsToggle, bookmarksToggle, bookmarksList, pageIndicator } = h.nodes;
+    await bookmarksToggle.emit('click'); await thumbnailsToggle.emit('click'); await settlePanels();
+    const jumping = findText(bookmarksList, 'Slow').emit('click');
+    await choosePage(h);
+    assert.equal(pageIndicator.textContent, `Page ${expected} / 4`);
+    destination.resolve(fit({ num: 10, gen: 0 }));
+    await jumping;
+    assert.equal(pageIndicator.textContent, `Page ${expected} / 4`);
+    assert.equal(referenceReads, 0, 'a superseded named result does not start a reference lookup');
+    h.app.dispose();
+  });
+}
+
+test('a later page turn invalidates an already staging bookmark', async () => {
+  const staging = deferred(), release = deferred();
+  const h = setup({ configurePDF(pdf) {
+    pdf.getOutline = async () => [{ title: 'Fourth', dest: fit(3), items: [] }];
+    const get = pdf.getPage.bind(pdf);
+    pdf.getPage = async number => {
+      const result = await get(number);
+      if (number === 4) result.render = () => {
+        staging.resolve();
+        return { promise: release.promise };
+      };
+      return result;
+    };
+  } });
+  await h.app.ready; await h.choose();
+  const { bookmarksToggle, bookmarksList, pageIndicator } = h.nodes;
+  await bookmarksToggle.emit('click'); await settlePanels();
+  const jumping = findText(bookmarksList, 'Fourth').emit('click');
+  await staging.promise;
+  const next = h.key('PageDown');
+  release.resolve();
+  await Promise.all([jumping, next]);
+  assert.equal(pageIndicator.textContent, 'Page 2 / 4');
+  h.app.dispose();
+});
+
+test('a closed bookmark panel skips the deferred named destination reference lookup', async () => {
+  const destination = deferred();
+  let referenceReads = 0;
+  const h = setup({ configurePDF(pdf) {
+    pdf.getOutline = async () => [{ title: 'Slow', dest: 'late', items: [] }];
+    pdf.getDestination = () => destination.promise;
+    pdf.getPageIndex = async () => { referenceReads++; return 3; };
+  } });
+  await h.app.ready; await h.choose();
+  const { bookmarksToggle, bookmarksList, bookmarksStatus, pageIndicator } = h.nodes;
+  await bookmarksToggle.emit('click'); await settlePanels();
+  const jumping = findText(bookmarksList, 'Slow').emit('click');
+  await bookmarksToggle.emit('click');
+  destination.resolve(fit({ num: 10, gen: 0 }));
+  await jumping;
+  assert.equal(pageIndicator.textContent, 'Page 1 / 4');
+  assert.equal(bookmarksStatus.textContent, '');
+  assert.equal(referenceReads, 0);
+  h.app.dispose();
+});
+
+test('panel toggles start closed, bind lazily, and share a resizable left column', async () => {
+  const h = setup({ innerWidth: 350 }); await h.app.ready;
+  const { thumbnailsToggle, bookmarksToggle, navigationColumn, navigationResize,
+    thumbnailsPanel, bookmarksPanel, thumbnailsStatus, bookmarksStatus } = h.nodes;
+  assert.ok(thumbnailsToggle && bookmarksToggle, 'navigation toggle buttons are missing');
+  assert.equal(thumbnailsToggle.getAttribute('aria-controls'), 'thumbnailsPanel');
+  assert.equal(bookmarksToggle.getAttribute('aria-controls'), 'bookmarksPanel');
+  assert.ok(thumbnailsPanel.hidden && bookmarksPanel.hidden && navigationColumn.hidden && navigationResize.hidden);
+  assert.equal(thumbnailsToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(bookmarksToggle.getAttribute('aria-expanded'), 'false');
+  bookmarksToggle.focus();
+  for (const key of ['Enter', ' ']) assert.equal((await h.key(key)).defaultPrevented, false);
+  await thumbnailsToggle.emit('click');
+  assert.match(thumbnailsStatus.textContent, /Open a PDF/);
+  assert.equal(navigationColumn.hidden, false);
+  assert.equal(navigationResize.hidden, false);
+  assert.equal(navigationColumn.style.width, '20vw');
+  assert.equal(navigationResize.getAttribute('aria-valuenow'), '20');
+  assert.deepEqual(h.pageReads, []);
+  assert.deepEqual(h.outlineReads, []);
+  await thumbnailsToggle.emit('click');
+  await h.choose();
+  await settlePanels();
+  assert.equal(h.pageReads.length, 2, 'only main staging requested a page');
+  assert.deepEqual(h.outlineReads, []);
+  await thumbnailsToggle.emit('click');
+  await bookmarksToggle.emit('click');
+  await settlePanels();
+  assert.equal(thumbnailsToggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(bookmarksToggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(h.outlineReads.length, 1);
+  assert.match(bookmarksStatus.textContent, /No bookmarks/);
+  const resizing = { pointerId: 7, button: 0 };
+  await navigationResize.emit('pointerdown', { ...resizing, clientX: 70 });
+  assert.equal(navigationResize.hasPointerCapture(7), true);
+  await navigationResize.emit('pointermove', { ...resizing, clientX: 350 });
+  assert.equal(navigationResize.getAttribute('aria-valuenow'), '50');
+  await navigationResize.emit('pointercancel', resizing);
+  await navigationResize.emit('pointermove', { ...resizing, clientX: 0 });
+  assert.equal(navigationResize.hasPointerCapture(7), false);
+  assert.equal(navigationResize.getAttribute('aria-valuenow'), '50');
+  for (let i = 0; i < 12; i++) await navigationResize.emit('keydown', { key: 'ArrowLeft' });
+  assert.equal(navigationResize.getAttribute('aria-valuenow'), '10');
+  assert.equal(navigationColumn.style.width, '10vw');
+  assert.equal(h.nodes.zoomSelect.value, '1.5');
+  assert.equal(h.nodes.pageIndicator.textContent, 'Page 1 / 4');
+  navigationResize.focus();
+  await h.key('End');
+  assert.equal(h.nodes.pageIndicator.textContent, 'Page 4 / 4');
+  await thumbnailsToggle.emit('click');
+  assert.ok(!bookmarksPanel.hidden && !navigationResize.hidden);
+  await bookmarksToggle.emit('click');
+  assert.ok(navigationColumn.hidden && navigationResize.hidden);
+  await bookmarksToggle.emit('click');
+  await navigationResize.emit('pointerdown', { ...resizing, clientX: 35 });
+  h.app.dispose();
+  assert.equal(navigationResize.hasPointerCapture(7), false);
+  assert.equal(Object.values(navigationResize.listeners).flat().length, 0);
+});
+
+test('5,000-page thumbnails virtualize, reuse and bound rows, renders and backing buffers', async () => {
+  const pending = deferred(), firstStarted = deferred();
+  const buffers = [], cleaned = [];
+  let activeJobs = 0, peakJobs = 0, cancelled = 0;
+  const h = setup({ dpr: 3, configurePDF(pdf) {
+    pdf.numPages = 5000;
+    pdf.getPage = async page => ({
+      getViewport: ({ scale }) => ({ width: (page % 2 ? 800 : 400) * scale, height: (page % 2 ? 400 : 800) * scale }),
+      cleanup: () => cleaned.push(page),
+      render({ canvasContext, transform }) {
+        if (transform) return { promise: Promise.resolve() };
+        buffers.push(canvasContext.canvas);
+        activeJobs++;
+        peakJobs = Math.max(peakJobs, activeJobs);
+        const isFirst = buffers.length === 1;
+        if (isFirst) firstStarted.resolve();
+        const promise = (isFirst ? pending.promise : page === 1002 ?
+          Promise.reject(Error('preview failed')) : Promise.resolve()).finally(() => { activeJobs--; });
+        return { promise, cancel() { cancelled++; pending.reject(Error('cancelled')); } };
+      },
+    });
+  } });
+  await h.app.ready; await h.choose();
+  const { thumbnailsToggle, thumbnailsViewport, thumbnailsRows, navigationResize } = h.nodes;
+  assert.ok(thumbnailsRows, 'thumbnail viewport is missing');
+  assert.equal(buffers.length, 0);
+  await thumbnailsToggle.emit('click');
+  await firstStarted.promise;
+  assert.equal(buffers.length, 1, 'only one render may be outstanding');
+  assert.ok(descendants(thumbnailsRows).filter(child => child.tagName === 'BUTTON').length <= 8);
+  thumbnailsViewport.scrollTop = 128 * 1000 + 40;
+  await thumbnailsViewport.emit('scroll');
+  await settlePanels();
+  assert.equal(cancelled, 1);
+  assert.equal(peakJobs, 1);
+  let buttons = descendants(thumbnailsRows).filter(child => child.tagName === 'BUTTON');
+  assert.ok(buttons.length <= 8);
+  assert.ok(buffers.length <= 9, 'only the initial render and the new mounted rows were fetched');
+  assert.ok(buffers.some(canvas => canvas.width === 128));
+  assert.ok(buffers.some(canvas => canvas.height === 96));
+  assert.ok(buffers.every(canvas => canvas.width <= 128 && canvas.height <= 96));
+  assert.equal(buffers[0].width, 0);
+  assert.ok(cleaned.length >= 2);
+  const failed = buttons.find(button => button.textContent === '1002');
+  assert.ok(failed);
+  failed.focus();
+  const previousScroll = thumbnailsViewport.scrollTop;
+  const count = buffers.length;
+  h.nodes.zoomSelect.value = '2.0'; await h.nodes.zoomSelect.emit('change');
+  assert.equal(thumbnailsViewport.scrollTop, previousScroll, 'same-page zoom keeps thumbnail browsing position');
+  assert.equal(buffers.length, count, 'same-page zoom reuses mounted preview buffers');
+  await thumbnailsViewport.emit('scroll');
+  await navigationResize.emit('keydown', { key: 'ArrowLeft' });
+  assert.equal(buffers.length, count, 'failed/rasterized rows are reused after scrolling and resizing');
+  assert.ok(descendants(thumbnailsRows).includes(failed));
+  assert.equal(h.doc.activeElement, failed);
+  await failed.emit('click');
+  assert.equal(failed.getAttribute('aria-current'), 'page');
+  assert.equal(h.nodes.pageIndicator.textContent, 'Page 1002 / 5000');
+  await h.key('Home');
+  assert.equal(thumbnailsViewport.scrollTop, 0);
+  await h.key('End');
+  assert.ok(thumbnailsViewport.scrollTop >= 128 * 4995);
+  await thumbnailsToggle.emit('click'); await settlePanels();
+  assert.equal(thumbnailsRows.children.length, 0);
+  await thumbnailsToggle.emit('click'); await settlePanels();
+  assert.equal(findText(thumbnailsRows, '5000').getAttribute('aria-current'), 'page');
+  h.app.dispose(); await settlePanels();
+  assert.ok(buffers.every(canvas => canvas.width === 0 && canvas.height === 0));
+});
+
+test('replacement retires deferred thumbnail reads and keeps an open panel bound to the committed PDF', async () => {
+  const started = deferred(), gate = deferred();
+  let staleRenders = 0;
+  const h = setup({ configurePDF(pdf) {
+    if (!pdf.body.includes('old')) return;
+    const get = pdf.getPage.bind(pdf);
+    let readCount = 0;
+    pdf.getPage = async page => {
+      if (++readCount !== 3) return get(page);
+      started.resolve();
+      await gate.promise;
+      return { render() { staleRenders++; throw Error('stale page rendered'); } };
+    };
+  } });
+  await h.app.ready;
+  const { thumbnailsRows, thumbnailsToggle, pdfCanvas } = h.nodes;
+  assert.ok(thumbnailsRows, 'thumbnail viewport is missing');
+  await thumbnailsToggle.emit('click');
+  await h.choose('old');
+  await started.promise;
+  await h.choose('short');
+  const committed = pdfCanvas.drawn;
+  gate.resolve();
+  await settlePanels();
+  assert.equal(staleRenders, 0);
+  assert.equal(pdfCanvas.drawn, committed);
+  assert.equal(h.documents[0].destroyed, true);
+  assert.equal(findText(thumbnailsRows, '1').getAttribute('aria-current'), 'page');
+  assert.equal(findText(thumbnailsRows, '2'), undefined);
+  h.app.dispose();
+});
+
+test('bookmark labels are literal and internal destinations preserve page view and reload warnings', async () => {
+  const calls = [];
+  const h = setup({ server: true, configurePDF(pdf) {
+    pdf.getOutline = async () => {
+      calls.push('outline');
+      return [
+        { title: 'External', url: 'https://example.test/', dest: fit(3), items: [
+          { title: '<Title>', dest: fit({ num: 10, gen: 0 }), items: [] },
+          { title: 'Named', dest: 'second', items: [] },
+        ] },
+        { title: 'Action', action: 'Print', items: [{ title: 'Fourth', dest: fit(3), items: [] }] },
+        { title: 'Missing', dest: 'unknown', items: [] },
+        { title: 'Out of range', dest: fit(50), items: [] },
+      ];
+    };
+    pdf.getDestination = async name => { calls.push(name); return name === 'second' ? fit(1) : null; };
+    pdf.getPageIndex = async ref => { assert.deepEqual(ref, { num: 10, gen: 0 }); return 2; };
+  } });
+  await h.app.ready;
+  const { bookmarksToggle, bookmarksList, bookmarksStatus, pageIndicator, zoomSelect, canvasContainer, reloadStatus } = h.nodes;
+  assert.ok(bookmarksToggle, 'bookmark toggle is missing');
+  await bookmarksToggle.emit('click'); await settlePanels();
+  assert.deepEqual(calls, ['outline']);
+  const literal = findText(bookmarksList, '<Title>');
+  assert.ok(literal);
+  assert.equal(literal.children.length, 0, 'title is a literal text node');
+  assert.ok(literal.parentElement.parentElement.parentElement.textContent.includes('External'));
+  assert.equal(findText(bookmarksList, 'External'), undefined);
+  assert.equal(findText(bookmarksList, 'Action'), undefined);
+  zoomSelect.value = '2.0'; await zoomSelect.emit('change');
+  Object.assign(h.win, { scrollX: 12, scrollY: 173 });
+  Object.assign(canvasContainer, { scrollLeft: 41, scrollTop: 52 });
+  h.setServer('bad-render', 'failed');
+  await h.key('r');
+  const warning = reloadStatus.textContent;
+  assert.match(warning, /Reload failed/);
+  literal.focus();
+  assert.equal((await h.key('Enter')).defaultPrevented, false);
+  assert.equal((await h.key(' ')).defaultPrevented, false);
+  await literal.emit('click');
+  assert.equal(pageIndicator.textContent, 'Page 3 / 4');
+  await h.key('p');
+  assert.equal(pageIndicator.textContent, 'Page 2 / 4');
+  await findText(bookmarksList, 'Fourth').emit('click');
+  assert.equal(pageIndicator.textContent, 'Page 4 / 4');
+  await findText(bookmarksList, 'Named').emit('click');
+  assert.equal(pageIndicator.textContent, 'Page 2 / 4');
+  for (const title of ['Missing', 'Out of range']) {
+    await findText(bookmarksList, title).emit('click');
+    assert.match(bookmarksStatus.textContent, /unavailable/i);
+    assert.equal(pageIndicator.textContent, 'Page 2 / 4');
+  }
+  assert.equal(reloadStatus.textContent, warning);
+  assert.equal(zoomSelect.value, '2.0');
+  assert.deepEqual([h.win.scrollX, h.win.scrollY, canvasContainer.scrollLeft, canvasContainer.scrollTop], [12, 173, 41, 52]);
+  assert.equal(findText(bookmarksList, '<Title>'), literal);
+  h.setServer('fixed', 'v3'); await h.key('r'); await settlePanels();
+  assert.equal(calls.filter(call => call === 'outline').length, 2);
+  assert.notEqual(findText(bookmarksList, '<Title>'), literal);
+  h.app.dispose();
+});
+
+test('bookmark retry and latest activation ignore stale outline work and destination errors', async () => {
+  const old = deferred(), closing = deferred(), disposing = deferred();
+  let outlineRequests = 0;
+  const h = setup({ configurePDF(pdf) {
+    pdf.getOutline = async () => {
+      if (!outlineRequests++) throw Error('outline unreadable');
+      return [
+        { title: 'Old', dest: 'old', items: [] },
+        { title: 'Fast', dest: fit(2), items: [] },
+        { title: 'Closing', dest: 'closing', items: [] },
+        { title: 'Disposing', dest: 'disposing', items: [] },
+      ];
+    };
+    pdf.getDestination = name => ({ old, closing, disposing })[name].promise;
+  } });
+  await h.app.ready; await h.choose();
+  const { bookmarksToggle, bookmarksList, bookmarksStatus, pageIndicator, reloadStatus } = h.nodes;
+  assert.ok(bookmarksToggle, 'bookmark toggle is missing');
+  await bookmarksToggle.emit('click'); await settlePanels();
+  assert.match(bookmarksStatus.textContent, /outline unreadable/);
+  await bookmarksToggle.emit('click');
+  await bookmarksToggle.emit('click'); await settlePanels();
+  const activate = title => findText(bookmarksList, title).emit('click');
+  const pending = activate('Old');
+  await activate('Fast');
+  old.resolve(fit(1)); await pending;
+  assert.equal(pageIndicator.textContent, 'Page 3 / 4');
+  const closed = activate('Closing');
+  await bookmarksToggle.emit('click');
+  closing.reject(Error('stale destination')); await closed;
+  assert.doesNotMatch(bookmarksStatus.textContent, /stale destination/);
+  assert.equal(reloadStatus.textContent, '');
+  await bookmarksToggle.emit('click'); await settlePanels();
+  assert.equal(outlineRequests, 2);
+  const retired = activate('Disposing');
+  h.app.dispose();
+  disposing.resolve(fit(0)); await retired;
+  assert.equal(pageIndicator.textContent, 'Page 3 / 4');
+});
+
+test('closing thumbnails during a render cancels it and leaves reopening and disposal usable', async () => {
+  const begun = deferred(), pending = deferred();
+  let renders = 0, cancels = 0;
+  const h = setup({ configurePDF(pdf) {
+    const get = pdf.getPage.bind(pdf);
+    pdf.getPage = async page => {
+      const result = await get(page);
+      const mainRender = result.render;
+      result.render = options => {
+        if (options.transform) return mainRender(options);
+        if (renders++ > 0) return { promise: Promise.resolve() };
+        begun.resolve(options.canvasContext.canvas);
+        return { promise: pending.promise,
+          cancel() { cancels++; pending.reject(Error('cancelled')); } };
+      };
+      return result;
+    };
+  } });
+  await h.app.ready; await h.choose();
+  const { thumbnailsRows, thumbnailsToggle, pdfCanvas } = h.nodes;
+  assert.ok(thumbnailsRows, 'thumbnail viewport is missing');
+  const committed = pdfCanvas.drawn;
+  await thumbnailsToggle.emit('click');
+  const canvas = await begun.promise;
+  await thumbnailsToggle.emit('click'); await settlePanels();
+  assert.equal(cancels, 1);
+  assert.equal(canvas.width, 0);
+  assert.equal(thumbnailsRows.children.length, 0);
+  assert.equal(pdfCanvas.drawn, committed);
+  await thumbnailsToggle.emit('click'); await settlePanels();
+  assert.ok(findText(thumbnailsRows, '1'));
+  h.app.dispose();
+});
+
+test('a thumbnail clicked while another document is being selected never jumps the replacement', async () => {
+  const reading = deferred(), release = deferred();
+  const h = setup(); await h.app.ready; await h.choose();
+  const { thumbnailsRows, thumbnailsToggle, pageIndicator } = h.nodes;
+  assert.ok(thumbnailsRows, 'thumbnail viewport is missing');
+  await thumbnailsToggle.emit('click'); await settlePanels();
+  const oldButton = findText(thumbnailsRows, '4');
+  const choosing = h.app.controller.select({
+    kind: 'handle', reloadable: true,
+    async read() { reading.resolve(); await release.promise; return { bytes: bytes('replacement') }; },
+  }, { retain: false });
+  await reading.promise;
+  const jumping = oldButton.emit('click');
+  release.resolve();
+  await Promise.all([choosing, jumping]);
+  assert.equal(pageIndicator.textContent, 'Page 1 / 4');
+  await h.key('PageDown');
+  assert.equal(pageIndicator.textContent, 'Page 2 / 4');
+  h.app.dispose();
+});
+
+test('thumbnail cleanup failures stay local, and cancelling a retired job cannot fail a new PDF', async () => {
+  const started = deferred(), pending = deferred();
+  const h = setup({ configurePDF(pdf) {
+    const get = pdf.getPage.bind(pdf);
+    pdf.getPage = async number => {
+      const page = await get(number);
+      const normalRender = page.render;
+      page.cleanup = () => { throw Error('thumbnail cleanup failed'); };
+      page.render = options => {
+        if (options.transform || !pdf.body.includes('old')) return normalRender(options);
+        started.resolve();
+        return { promise: pending.promise,
+          cancel() { throw Error('thumbnail cancellation failed'); } };
+      };
+      return page;
+    };
+  } });
+  await h.app.ready; await h.choose('old');
+  const { thumbnailsToggle, thumbnailsRows, reloadStatus } = h.nodes;
+  await thumbnailsToggle.emit('click'); await started.promise;
+  await h.choose('short');
+  pending.reject(Error('retired render failed')); await settlePanels();
+  assert.equal(h.app.controller.active.doc, h.documents.at(-1));
+  assert.equal(h.documents.at(-1).destroyed, false);
+  assert.equal(h.documents[0].destroyed, true);
+  assert.equal(reloadStatus.textContent, '');
+  const button = findText(thumbnailsRows, '1');
+  assert.ok(button);
+  assert.equal(button.children[0].tagName, 'CANVAS');
+  h.app.dispose();
+});
+
+test('a late outline read cannot repopulate a closed or replaced panel', async () => {
+  const started = deferred(), late = deferred();
+  const h = setup({ configurePDF(pdf) {
+    pdf.getOutline = async () => {
+      if (pdf.body.includes('old')) { started.resolve(); return late.promise; }
+      return [{ title: 'Replacement', dest: fit(0), items: [] }];
+    };
+  } });
+  await h.app.ready; await h.choose('old');
+  const { bookmarksToggle, bookmarksList, bookmarksStatus } = h.nodes;
+  await bookmarksToggle.emit('click'); await started.promise;
+  await bookmarksToggle.emit('click');
+  await h.choose('short');
+  await bookmarksToggle.emit('click'); await settlePanels();
+  late.reject(Error('retired outline failed')); await settlePanels();
+  assert.ok(findText(bookmarksList, 'Replacement'));
+  assert.equal(bookmarksStatus.textContent, '');
+  h.app.dispose();
+});
+
+test('nested bookmarks keep readable row sizing inside the narrowest column', async () => {
+  const h = setup({ innerWidth: 350, configurePDF(pdf) {
+    pdf.getOutline = async () => [{ title: 'Chapter', dest: null, items: [
+      { title: 'Section', dest: null, items: [
+        { title: 'A nested bookmark', dest: fit(2), items: [] },
+      ] },
+    ] }];
+  } });
+  await h.app.ready; await h.choose();
+  const { bookmarksToggle, bookmarksList, navigationColumn, navigationResize, pageIndicator } = h.nodes;
+  await bookmarksToggle.emit('click'); await settlePanels();
+  for (let step = 0; step < 2; step++) await navigationResize.emit('keydown', { key: 'ArrowLeft' });
+  assert.equal(navigationColumn.style.width, '10vw');
+
+  // The fake DOM does not resolve CSS layout. Check the markup and sizing
+  // rules that keep the indent from squeezing the deepest bookmark's row.
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /<ul class="navigationList" id="bookmarksList"/);
+  assert.match(html, /\.navigationList\s*\{[^}]*overflow:\s*auto/);
+  assert.match(html, /#bookmarksList li\s*\{[^}]*min-inline-size:\s*12rem/,
+    'each outline row needs its own readable width inside the scrolling list');
+
+  const button = findText(bookmarksList, 'A nested bookmark');
+  await button.emit('click');
+  assert.equal(pageIndicator.textContent, 'Page 3 / 4');
   h.app.dispose();
 });
