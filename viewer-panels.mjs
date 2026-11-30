@@ -1,5 +1,5 @@
 /** Navigation for the PDF currently committed in the main viewer. */
-import { resolvePdfDestination } from './viewer-links.mjs';
+import { resolveDestination } from './viewer-links.mjs';
 
 const THUMBNAIL_ROW_HEIGHT = 128;
 const THUMBNAIL_WIDTH = 128;
@@ -8,7 +8,7 @@ const MIN_COLUMN_PERCENT = 10;
 const MAX_COLUMN_PERCENT = 50;
 
 export async function resolveBookmarkPage(pdf, destination, isValidExplicitDest, current = () => true) {
-  return (await resolvePdfDestination(pdf, destination, isValidExplicitDest, current))?.page ?? null;
+  return (await resolveDestination(pdf, destination, isValidExplicitDest, current))?.page ?? null;
 }
 
 export function createNavigationPanels({ doc, win, goToPage, isValidExplicitDest, beginPageChoice }) {

@@ -28,7 +28,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   const reportLink = text => { linkStatus.textContent = text; };
   const surface = createPageSurface({ doc, pdfjsLib, host: surfaceHost, onInternalLink,
     onFocusLost() { modeSelect.focus({ preventScroll: true }); } });
-  let mode = 'coordinates', viewGeneration = 0, coordinatePinch, pointerMode;
+  let mode = 'coordinates', viewGeneration = 0, coordinatePinch, pointerView;
   modeSelect.value = mode;
   const autoRefresh = el('autoRefresh');
   const DPR = win.devicePixelRatio || 1;
@@ -94,9 +94,10 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     const frame = container.getBoundingClientRect();
     const left = frame.left + container.clientLeft, top = frame.top + container.clientTop;
     const visibleLeft = Math.max(0, left), visibleTop = Math.max(0, top);
+    const windowX = -pageRect.left - canvas.clientLeft, windowY = -pageRect.top - canvas.clientTop;
     return {
-      x: visibleLeft - pageRect.left - canvas.clientLeft,
-      y: visibleTop - pageRect.top - canvas.clientTop,
+      x: visibleLeft + windowX, y: visibleTop + windowY,
+      windowX, windowY, viewportWidth, viewportHeight,
       width: Math.max(0, Math.min(viewportWidth, left + container.clientWidth) - visibleLeft),
       height: Math.max(0, Math.min(viewportHeight, top + container.clientHeight) - visibleTop),
     };
@@ -104,22 +105,34 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
 
   function scrollToLink({ left, top, right, bottom }) {
     const frame = visibleCanvasFrame();
-    const alignTopLeft = right === undefined || right - left > frame.width || bottom - top > frame.height;
+    const width = Math.min(frame.viewportWidth, container.clientWidth);
+    const height = Math.min(frame.viewportHeight, container.clientHeight);
+    const alignTopLeft = right === undefined || right - left > width || bottom - top > height;
     function scrollDelta(start, end, origin, size) {
       if (alignTopLeft || start < origin) return start - origin;
       return Math.max(0, end - origin - size);
     }
-    const dx = scrollDelta(left, right, frame.x, frame.width);
-    const dy = scrollDelta(top, bottom, frame.y, frame.height);
-    const x = container.scrollLeft, y = container.scrollTop;
     const clamp = (value, max) => Math.min(Math.max(0, value), Math.max(0, max));
-    container.scrollLeft = clamp(x + dx, container.scrollWidth - container.clientWidth);
-    container.scrollTop = clamp(y + dy, container.scrollHeight - container.clientHeight);
+    container.scrollLeft = clamp(container.scrollLeft + scrollDelta(left, right, frame.x, frame.width),
+      container.scrollWidth - container.clientWidth);
+    container.scrollTop = clamp(container.scrollTop + scrollDelta(top, bottom, frame.y, frame.height),
+      container.scrollHeight - container.clientHeight);
+    // Read the actual position after the inner scroll. The window may still clip
+    // a destination that is aligned inside the container.
+    const moved = visibleCanvasFrame();
+    function windowDelta(start, end, origin, size, windowOrigin, windowSize) {
+      if (!size) return scrollDelta(start, end, windowOrigin, windowSize);
+      if (alignTopLeft && end !== undefined) {
+        const room = Math.max(0, windowSize - (end - start));
+        return start - Math.min(origin, windowOrigin + room);
+      }
+      return scrollDelta(start, end, origin, size);
+    }
+    const dx = windowDelta(left, right, moved.x, moved.width, moved.windowX, moved.viewportWidth);
+    const dy = windowDelta(top, bottom, moved.y, moved.height, moved.windowY, moved.viewportHeight);
     const root = doc.scrollingElement || doc.documentElement;
-    const maxX = root.scrollWidth - (doc.documentElement.clientWidth || win.innerWidth);
-    const maxY = root.scrollHeight - (doc.documentElement.clientHeight || win.innerHeight);
-    win.scrollTo(clamp(win.scrollX + dx - (container.scrollLeft - x), maxX),
-      clamp(win.scrollY + dy - (container.scrollTop - y), maxY));
+    win.scrollTo(clamp(win.scrollX + dx, root.scrollWidth - moved.viewportWidth),
+      clamp(win.scrollY + dy, root.scrollHeight - moved.viewportHeight));
   }
 
   function commit(candidate, view) {
@@ -262,17 +275,16 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   });
   listen(unitSelect, 'change', () => { if (hasCrosshair) updateOverlays(lastX, lastY); });
   listen(wrapper, 'click', async event => {
-    const startedInRead = event.detail !== 0 && pointerMode === 'read';
-    if (event.detail !== 0) pointerMode = null;
+    const started = event.detail === 0 ? null : pointerView;
+    if (event.detail !== 0) pointerView = null;
     if (suppressPinchClick && event.detail !== 0) {
       suppressPinchClick = false;
       surface.cancelLinkGesture();
       event.preventDefault();
       return;
     }
-    if (!controller.active) return;
+    if (!controller.active || (started && (started.mode !== mode || started.generation !== viewGeneration))) return;
     if (mode === 'read') return surface.clickLink(event, eventPoint(event));
-    if (startedInRead) return;
     updateOverlays(...eventPoint(event));
     if (!event.shiftKey && !el('autoCopy').checked) return;
     const text = formatCoordinates(lastX, lastY, scale, unitSelect.value, !event.shiftKey);
@@ -390,7 +402,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   listen(wrapper, 'pointerdown', event => {
     if (!pinching) {
       suppressPinchClick = false;
-      pointerMode = mode;
+      pointerView = { mode, generation: viewGeneration };
       if (mode === 'read') surface.beginLinkGesture(event, eventPoint(event));
     }
   });

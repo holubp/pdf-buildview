@@ -1896,7 +1896,7 @@ test('FitR keeps a visible rectangle in view and aligns an oversized rectangle a
   assert.equal(h.win.scrollY, 0);
   await linksIn(h.nodes.pageSurface)[1].emit('click', { detail: 0 });
   assert.equal(h.nodes.canvasContainer.scrollLeft, 240);
-  assert.equal(h.win.scrollY, 135);
+  assert.equal(h.win.scrollY, 157);
 });
 
 test('link scrolling is clamped to both actual scroll ranges', async () => {
@@ -1958,3 +1958,49 @@ test('a Read pointer gesture cannot write coordinates when its mode changes befo
   await tap(pdfCanvas, 30, 20);
   assert.equal(h.copied.length, 1);
 });
+
+for (const [name, clientTop, destination] of [
+  ['XYZ below the viewport', 250, [0, { name: 'XYZ' }, 40, 350, null]],
+  ['oversized FitR below the viewport', 250, [0, { name: 'FitR' }, 40, 165, 250, 350]],
+  ['oversized FitR clipped by the viewport', 195, [0, { name: 'FitR' }, 40, 165, 250, 350]],
+]) {
+  test(`window scrolling reveals ${name}`, async () => {
+    const h = setup({ annotations: () => [link([10, 340, 80, 390], destination)] });
+    setupLinkScroll(h);
+    const { canvasContainer, pdfCanvas } = h.nodes;
+    canvasContainer.getBoundingClientRect = () => ({ left: 12, top: clientTop - h.win.scrollY });
+    pdfCanvas.getBoundingClientRect = () => ({
+      left: 10 - canvasContainer.scrollLeft, top: clientTop + 10 - h.win.scrollY,
+    });
+    h.nodes.zoomSelect.value = '2.0';
+    await h.nodes.zoomSelect.emit('change');
+    await h.choose();
+    await h.setMode('read');
+    await flush();
+    await linksIn(h.nodes.pageSurface)[0].emit('click', { detail: 0 });
+    assert.equal(canvasContainer.scrollTop, 0);
+    assert.equal(canvasContainer.scrollLeft, 80);
+    assert.equal(pdfCanvas.getBoundingClientRect().top + pdfCanvas.clientTop + 100, 0);
+  });
+}
+
+for (const change of ['mode round trip', 'page commit']) {
+  test(`a Coordinates press cannot copy after a ${change}`, async () => {
+    const h = setup();
+    await h.choose();
+    const { pdfCanvas } = h.nodes;
+    const point = pointer(30, 20);
+    await pdfCanvas.emit('pointerdown', point);
+    if (change === 'mode round trip') {
+      await h.setMode('read');
+      await h.setMode('coordinates');
+    } else {
+      await h.nodes.nextPage.emit('click');
+    }
+    await pdfCanvas.emit('pointerup', point);
+    await pdfCanvas.emit('click', point);
+    assert.deepEqual(h.copied, []);
+    await tap(pdfCanvas, 30, 20);
+    assert.equal(h.copied.length, 1);
+  });
+}

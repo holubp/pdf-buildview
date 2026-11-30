@@ -63,6 +63,11 @@ test('real PDF.js outline destinations resolve through the production page-only 
     assert.equal(await resolveBookmarkPage(doc, first.dest, pdfjs.isValidExplicitDest), 1);
     assert.equal(await resolveBookmarkPage(doc, first.items[0].dest, pdfjs.isValidExplicitDest), 2);
     assert.equal(await resolveBookmarkPage(doc, 'absent', pdfjs.isValidExplicitDest), null);
+    const zeroArea = [1, { name: 'FitR' }, 20, 30, 20, 40];
+    assert.equal(pdfjs.isValidExplicitDest(zeroArea), true);
+    assert.equal(await resolveBookmarkPage(doc, zeroArea, pdfjs.isValidExplicitDest), 2);
+    const { resolvePdfDestination } = await import('../viewer-links.mjs');
+    assert.equal(await resolvePdfDestination(doc, zeroArea, pdfjs.isValidExplicitDest), null);
   } finally {
     await task.destroy();
   }

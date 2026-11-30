@@ -1,14 +1,22 @@
-/** Resolve the page and position without using the PDF's requested zoom. */
-export async function resolvePdfDestination(pdf, destination, isValidExplicitDest, current = () => true) {
+/** Resolve a named or explicit destination using the caller's validation. */
+export async function resolveDestination(pdf, destination, isValidExplicitDest, current = () => true) {
   if (!current()) return null;
   const explicit = typeof destination === 'string' ? await pdf.getDestination(destination) : destination;
   if (!current() || !isValidExplicitDest(explicit)) return null;
-  const [target, type, ...operands] = explicit;
-  if (operands.some(value => value !== null && !Number.isFinite(value))) return null;
-  if (type.name === 'FitR' && !(operands[0] < operands[2] && operands[1] < operands[3])) return null;
+  const [target] = explicit;
   const index = Number.isInteger(target) ? target : await pdf.getPageIndex(target);
   return current() && Number.isInteger(index) && index >= 0 && index < pdf.numPages ?
     { page: index + 1, explicit } : null;
+}
+
+/** Resolve the page and position without using the PDF's requested zoom. */
+export function resolvePdfDestination(pdf, destination, isValidExplicitDest, current) {
+  return resolveDestination(pdf, destination, explicit => {
+    if (!isValidExplicitDest(explicit)) return false;
+    const [, type, ...operands] = explicit;
+    if (operands.some(value => value !== null && !Number.isFinite(value))) return false;
+    return type.name !== 'FitR' || (operands[0] < operands[2] && operands[1] < operands[3]);
+  }, current);
 }
 
 function viewportRectangle(viewport, x1, y1, x2, y2) {
