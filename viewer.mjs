@@ -27,20 +27,26 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   let helpInvoker;
   const coordinates = el('coordinates'), copyStatus = el('copyStatus');
   const linkStatus = el('linkStatus');
+  const pageNumber = el('pageNumber'), pageTotal = el('pageTotal');
+  const goPage = el('goPage'), pageJumpStatus = el('pageJumpStatus');
   const externalDialog = el('externalLinkDialog'), externalAddress = el('externalLinkUrl');
   const cancelExternal = el('externalLinkCancel'), openExternal = el('externalLinkOpen');
   let pendingExternalLink;
   const reportLink = text => { linkStatus.textContent = text; };
   const surface = createPageSurface({ doc, pdfjsLib, host: surfaceHost, onInternalLink, onExternalLink,
-    onFocusLost() { modeSelect.focus({ preventScroll: true }); } });
-  let mode = 'coordinates', viewGeneration = 0, coordinatePinch, pointerView;
+    onFocusLost() { modeSelect.focus({ preventScroll: true }); },
+    onLinksChanged: updateLinkHover });
+  let mode = 'coordinates', viewGeneration = 0, coordinatePinch, pointerView, hoverPoint;
   modeSelect.value = mode;
   const autoRefresh = el('autoRefresh');
   const DPR = win.devicePixelRatio || 1;
   const zoomSteps = Array.from(zoomSelect.options).map(option => Number(option.value));
   let page = 1, scale = Number(zoomSelect.value), lastX = 0, lastY = 0;
   let cssWidth = 0, cssHeight = 0, hasCrosshair = false, copyTimeout;
-  let selectionIntent = 0, pickerIntent = 0, pageIntent = 0, disposed = false;
+  let selectionIntent = 0, pickerIntent = 0, pageIntent = 0, pageIntentSerial = 0, disposed = false;
+  const backViews = [], forwardViews = [];
+  let historySource, pendingHistory = 0;
+  let pageDraft = false, pageFieldRevision = 0;
   let autoRefreshPreferred = true, initialServerOpen = false, startupRefreshGeneration = 0, cancelInitialRetry;
   const listeners = [];
   const listen = (target, name, fn, options) => {
@@ -212,6 +218,9 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     closeExternalLink();
     syncZoom();
     el('pageIndicator').textContent = `Page ${page} / ${candidate.doc.numPages}`;
+    pageNumber.disabled = goPage.disabled = false;
+    if (!pageDraft || doc.activeElement !== pageNumber) syncPageNumber();
+    pageTotal.textContent = `/ ${candidate.doc.numPages}`;
     if (hasCrosshair) updateOverlays(lastX, lastY);
     container.scrollLeft = view.containerX; container.scrollTop = view.containerY;
     win.scrollTo(view.x, view.y);
@@ -221,11 +230,13 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
 
   const controller = new ReloadController({ getView, prepare, commit, report,
     onSource() {
+      updateHistorySource();
       syncAutoRefresh();
       panels.setDocument(controller.active?.doc ?? null, page);
     } });
   function beginPageChoice() {
-    const intent = ++pageIntent, epoch = controller.epoch;
+    const intent = ++pageIntentSerial, epoch = controller.epoch;
+    pageIntent = intent;
     return () => !disposed && pageIntent === intent && controller.epoch === epoch;
   }
   async function onInternalLink(destination) {
@@ -240,7 +251,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
         reportLink('Could not find the PDF link destination.');
         return;
       }
-      return controller.navigate({ page: target.page, linkDestination: { explicit: target.explicit, current } },
+      return navigateWithHistory({ page: target.page, linkDestination: { explicit: target.explicit, current } },
         { guard: current, reportError: reportLink });
     } catch {
       if (current()) reportLink('Could not find the PDF link destination.');
@@ -251,7 +262,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     goToPage(pdf, page, stillCurrent, reportError) {
       const epoch = controller.epoch;
       const guard = () => !disposed && controller.epoch === epoch && controller.active?.doc === pdf && stillCurrent();
-      return guard() ? controller.navigate({ page }, { guard, reportError }) : Promise.resolve(false);
+      return guard() ? navigateWithHistory({ page }, { guard, reportError }) : Promise.resolve(false);
     } });
 
   async function metadata() {
@@ -302,12 +313,28 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     const rect = canvas.getBoundingClientRect();
     return [event.clientX - rect.left - canvas.clientLeft, event.clientY - rect.top - canvas.clientTop];
   }
+  function updateLinkHover() {
+    const visible = hoverPoint && (!doc.elementFromPoint ||
+      wrapper.contains(doc.elementFromPoint(hoverPoint.clientX, hoverPoint.clientY)));
+    const hovering = mode === 'read' && Boolean(visible) && surface.hasLinkAt(eventPoint(hoverPoint));
+    if (hovering === wrapper.hasAttribute('data-link-hover')) return;
+    if (hovering) wrapper.setAttribute('data-link-hover', '');
+    else wrapper.removeAttribute('data-link-hover');
+  }
+  function clearLinkHover() {
+    hoverPoint = null;
+    updateLinkHover();
+  }
+  listen(win, 'scroll', updateLinkHover);
+  listen(win, 'resize', updateLinkHover);
+  listen(container, 'scroll', updateLinkHover);
   listen(wrapper, 'mousemove', event => updateOverlays(...eventPoint(event)));
   listen(wrapper, 'mouseleave', clearOverlays);
   listen(modeSelect, 'change', () => {
     const nextMode = modeSelect.value;
     if (nextMode === mode) return;
     mode = nextMode;
+    clearLinkHover();
     viewGeneration++;
     wrapper.setAttribute('data-mode', mode);
     win.clearTimeout(copyTimeout);
@@ -386,11 +413,101 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     if (handle?.kind === 'file' || file) await selectFile(fileSource(file, handle?.kind === 'file' ? handle : null), intent);
   });
 
+  function updateHistorySource() {
+    if (!controller.active) return;
+    if (historySource !== controller.source) {
+      backViews.length = forwardViews.length = 0;
+      historySource = controller.source;
+      syncPageNumber();
+    } else {
+      // A regenerated file can have fewer pages than the previous snapshot.
+      const last = controller.active.doc.numPages;
+      for (const stack of [backViews, forwardViews]) {
+        for (let i = stack.length - 1; i >= 0; i--) {
+          if (stack[i].page > last) stack.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  const sameView = (a, b) => Object.keys(a).every(key => a[key] === b[key]);
+  function saveView(stack, view) {
+    if (stack.length === 100) stack.shift();
+    stack.push(view);
+  }
+
+  function queueHistoryNavigation(change, options) {
+    pendingHistory++;
+    return controller.navigate(change, options).finally(() => { pendingHistory--; });
+  }
+
+  function navigateWithHistory(change, options) {
+    return queueHistoryNavigation(change, { ...options, onCommit(before, after) {
+      if (sameView(before, after)) return;
+      saveView(backViews, before);
+      forwardViews.length = 0;
+    } });
+  }
+
+  function restoreHistory(from, to) {
+    let index;
+    const before = getView(), source = controller.source;
+    const hasTarget = from.some(view => !sameView(before, view));
+    const intent = ++pageIntentSerial;
+    if (hasTarget) pageIntent = intent;
+    return queueHistoryNavigation(current => {
+      index = from.findLastIndex(view => !sameView(current, view));
+      // A history entry created by queued work cannot take priority over a
+      // newer explicit page choice. An empty stack never claims the intent.
+      if (index < 0 || (!hasTarget && pageIntent > intent)) return {};
+      if (!hasTarget) pageIntent = intent;
+      return from[index];
+    }, { guard: () => !disposed && controller.source === source, onCommit(before) {
+      from.splice(index);
+      saveView(to, before);
+    } });
+  }
+
+  function clearPageJumpError() {
+    pageNumber.removeAttribute('aria-invalid');
+    pageJumpStatus.textContent = '';
+  }
+  function syncPageNumber() {
+    pageDraft = false;
+    pageNumber.value = String(page);
+    clearPageJumpError();
+  }
+  listen(pageNumber, 'input', () => {
+    pageDraft = true;
+    pageFieldRevision++;
+    clearPageJumpError();
+  });
+  listen(el('pageJump'), 'submit', async event => {
+    event.preventDefault();
+    if (!controller.active) return;
+    const value = pageNumber.value.trim(), requested = Number(value);
+    const last = controller.active.doc.numPages;
+    if (!/^\d+$/.test(value) || !Number.isSafeInteger(requested) || requested < 1 || requested > last) {
+      pageNumber.setAttribute('aria-invalid', 'true');
+      pageJumpStatus.textContent = `Enter a page number from 1 to ${last}.`;
+      return;
+    }
+    clearPageJumpError();
+    pageDraft = false;
+    const source = controller.source, revision = ++pageFieldRevision;
+    // Finish number editing so the page shortcuts work immediately after Enter.
+    if (doc.activeElement === pageNumber) goPage.focus({ preventScroll: true });
+    await choosePage(() => ({ page: requested, x: 0, y: 0, containerX: 0, containerY: 0 }), {
+      guard: () => !disposed && controller.source === source && requested <= controller.active.doc.numPages,
+    });
+    if (!disposed && !pageDraft && pageFieldRevision === revision) syncPageNumber();
+  });
+
   const navigate = change => controller.navigate(change);
-  function choosePage(change) {
+  function choosePage(change, options) {
     // Supersede pending panel work while keeping ordinary queued turns relative.
     beginPageChoice();
-    return navigate(change);
+    return navigateWithHistory(change, options);
   }
   const turnPage = delta => choosePage(view => ({ page: view.page + delta }));
   const zoom = direction => navigate(view => {
@@ -432,6 +549,14 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       return;
     }
     const key = event.key?.toLowerCase();
+    if ((key === 'b' || key === 'f') && controller.active && !event.defaultPrevented &&
+        !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
+        !isTextEditing(event.target)) {
+      const [from, to] = key === 'b' ? [backViews, forwardViews] : [forwardViews, backViews];
+      if (!from.length && !pendingHistory) return;
+      event.preventDefault();
+      return restoreHistory(from, to);
+    }
     const letter = key === 'p' || key === 'n';
     if (letter || ['pageup', 'pagedown', 'home', 'end'].includes(key)) {
       if (!controller.active || event.defaultPrevented || event.isComposing ||
@@ -474,13 +599,23 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     if (mode === 'read') surface.beginLinkGesture(event, eventPoint(event));
   });
   listen(wrapper, 'pointermove', event => {
-    if (mode === 'read') surface.moveLinkGesture(event, eventPoint(event));
+    if (mode !== 'read') return;
+    hoverPoint = event.pointerType !== 'touch' && !event.buttons ?
+      { clientX: event.clientX, clientY: event.clientY } : null;
+    updateLinkHover();
+    surface.moveLinkGesture(event, eventPoint(event));
   });
   listen(wrapper, 'pointerup', event => {
     if (mode === 'read') surface.endLinkGesture(event, eventPoint(event));
   });
-  listen(wrapper, 'pointercancel', surface.cancelLinkGesture);
-  listen(wrapper, 'pointerleave', surface.leaveLinkGesture);
+  listen(wrapper, 'pointercancel', () => {
+    surface.cancelLinkGesture();
+    clearLinkHover();
+  });
+  listen(wrapper, 'pointerleave', () => {
+    surface.leaveLinkGesture();
+    clearLinkHover();
+  });
   listen(wrapper, 'contextmenu', surface.cancelLinkGesture);
   listen(wrapper, 'dragstart', surface.cancelLinkGesture);
   // Document listeners see contacts that started outside the page too.

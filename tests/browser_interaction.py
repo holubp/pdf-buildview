@@ -136,7 +136,21 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
         return browser.find_element(By.ID, element_id)
     if not fixed:
         node("fileInput").send_keys(str(pdf))
-    wait.until(lambda _: node("pageIndicator").text == "Page 1 / 2")
+    wait.until(lambda _: node("pageIndicator").get_attribute("textContent") == "Page 1 / 2")
+    page_field = node("pageNumber")
+    assert page_field.get_attribute("value") == "1"
+    page_field.clear()
+    page_field.send_keys("2", Keys.ENTER)
+    wait.until(lambda _: page_field.get_attribute("value") == "2" and browser.switch_to.active_element == node("goPage"))
+    wait.until(lambda _: node("pageIndicator").get_attribute("textContent") == "Page 2 / 2")
+    ActionChains(browser).send_keys("b").perform()
+    wait.until(lambda _: page_field.get_attribute("value") == "1")
+    ActionChains(browser).send_keys("f").perform()
+    wait.until(lambda _: page_field.get_attribute("value") == "2")
+    page_field.clear()
+    page_field.send_keys("1")
+    node("goPage").click()
+    wait.until(lambda _: node("pageIndicator").get_attribute("textContent") == "Page 1 / 2")
     mode = Select(node("modeSelect"))
     assert mode.first_selected_option.get_attribute("value") == "coordinates"
     assert not browser.find_elements(By.CSS_SELECTOR, "#pageSurface .pageLink")
@@ -160,12 +174,12 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     wait.until(lambda _: len(browser.find_elements(By.CSS_SELECTOR, ".textLayer span")) >= 2)
 
     copy_pdf_text(browser)
-    assert node("pageIndicator").text == "Page 1 / 2"
+    assert node("pageIndicator").get_attribute("textContent") == "Page 1 / 2"
     assert wait.until(lambda _: len(browser.find_elements(By.CSS_SELECTOR, ".pageLink")) == 6)
     first_link = browser.find_element(By.CSS_SELECTOR, '.pageLink[aria-label="PDF reference 1"]')
     click_page(browser, node("pdfCanvas"), 45, 75)
     assert browser.execute_script("return arguments[0].isConnected", first_link)
-    assert node("pageIndicator").text == "Page 1 / 2"
+    assert node("pageIndicator").get_attribute("textContent") == "Page 1 / 2"
 
     # Keyboard link activation should reach the real modal and keep the PDF tab.
     print("Checking keyboard and external confirmation", flush=True)
@@ -187,7 +201,7 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     assert browser.switch_to.active_element == node("externalLinkCancel")
     ActionChains(browser).send_keys("n").perform()
     ActionChains(browser).send_keys(Keys.END).perform()
-    assert node("pageIndicator").text == "Page 1 / 2"
+    assert node("pageIndicator").get_attribute("textContent") == "Page 1 / 2"
     assert node("externalLinkDialog").get_attribute("open")
     assert browser.window_handles == [original] and len(requests) == initial_requests
     node("externalLinkCancel").send_keys(Keys.ESCAPE)
@@ -195,6 +209,17 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     assert browser.switch_to.active_element == web
     assert browser.window_handles == [original] and len(requests) == initial_requests
     # The positive pointer case exercises a different dispatch path from Enter.
+    left, top = browser.execute_script("""
+        const canvas = arguments[0], rect = canvas.getBoundingClientRect();
+        return [rect.left + canvas.clientLeft, rect.top + canvas.clientTop];
+    """, node("pdfCanvas"))
+    x, y = round(left + 55), round(top + 288)
+    hover = ActionChains(browser)
+    hover.w3c_actions.pointer_action.move_to_location(x, y)
+    hover.perform()
+    assert browser.execute_script("""
+        return getComputedStyle(document.elementFromPoint(arguments[0], arguments[1])).cursor;
+    """, x, y) == "pointer"
     click_page(browser, node("pdfCanvas"), 55, 288)
     wait.until(lambda _: node("externalLinkDialog").get_attribute("open"))
     assert node("externalLinkUrl").text == external_url
@@ -225,10 +250,10 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     assert not browser.execute_script(visible_target, 60, 580)
     browser.find_element(By.CSS_SELECTOR, '.pageLink[aria-label="PDF reference 1"]').send_keys(Keys.ENTER)
     wait.until(lambda _: browser.execute_script(visible_target, 60, 580))
-    assert node("pageIndicator").text == "Page 1 / 2"
+    assert node("pageIndicator").get_attribute("textContent") == "Page 1 / 2"
     assert Select(node("zoomSelect")).first_selected_option.get_attribute("value") == "2.0"
     browser.find_element(By.CSS_SELECTOR, '.pageLink[aria-label="PDF reference 2"]').send_keys(Keys.ENTER)
-    wait.until(lambda _: node("pageIndicator").text == "Page 2 / 2")
+    wait.until(lambda _: node("pageIndicator").get_attribute("textContent") == "Page 2 / 2")
     assert Select(node("zoomSelect")).first_selected_option.get_attribute("value") == "2.0"
     assert node("pdfCanvas").size["width"] == 604
     # The named destination's PDF y=260 projects to x=(260-50)*2 on the 90° page.
@@ -236,10 +261,10 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     assert browser.find_elements(By.CSS_SELECTOR, ".textLayer span") == []
     bookmark = browser.find_element(By.CSS_SELECTOR, "#bookmarksList button")
     bookmark.send_keys(Keys.ENTER)
-    wait.until(lambda _: node("pageIndicator").text == "Page 1 / 2")
+    wait.until(lambda _: node("pageIndicator").get_attribute("textContent") == "Page 1 / 2")
     assert Select(node("zoomSelect")).first_selected_option.get_attribute("value") == "2.0"
     node("nextPage").click()
-    wait.until(lambda _: node("pageIndicator").text == "Page 2 / 2")
+    wait.until(lambda _: node("pageIndicator").get_attribute("textContent") == "Page 2 / 2")
     if not fixed:
         return
 
@@ -257,7 +282,7 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     corrupt_version = source_version()
     node("nextPage").send_keys("r")
     wait.until(lambda _: node("reloadStatus").text.startswith("Reload failed"))
-    assert node("pageIndicator").text == "Page 2 / 2"
+    assert node("pageIndicator").get_attribute("textContent") == "Page 2 / 2"
     node("prevPage").click()
     wait.until(lambda _: "First line of text." in node("pageSurface").get_attribute("textContent"))
     staged = pdf.with_suffix(".updated")
@@ -285,7 +310,7 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     assert not node("reloadStatus").text
     assert mode.first_selected_option.get_attribute("value") == "read"
     assert Select(node("zoomSelect")).first_selected_option.get_attribute("value") == "3.0"
-    assert node("pageIndicator").text == "Page 1 / 2"
+    assert node("pageIndicator").get_attribute("textContent") == "Page 1 / 2"
     assert browser.execute_script(scroll) == before
     assert wait.until(lambda _: browser.find_elements(By.CSS_SELECTOR, ".pageLink"))
     try:

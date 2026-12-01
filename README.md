@@ -56,6 +56,8 @@ rather than opening `index.html` through `file://`.
 | Automatic refresh | **Auto-refresh** checkbox, on by default for a server PDF |
 | Previous/next page | Buttons, **P/N**, **Page Up/Page Down**, **Ctrl+Left/Right**, or a one-finger horizontal swipe in Coordinates |
 | First/last page | **Home/End** |
+| Jump to a page | Edit the page number at the top right and press **Enter** or **Go** |
+| Back/forward through views | **B** / **F** restore the page, zoom, and scroll position |
 | Browse page previews or bookmarks | **Thumbnails** or **Bookmarks**, then choose a page with a click, **Enter**, or **Space** |
 | Resize navigation column | Drag the divider, or focus it and use **Left/Right** |
 | Page interaction | **Mode** dropdown. **Coordinates** (default) measures positions. **Read** enables text selection. |
@@ -73,6 +75,11 @@ rather than opening `index.html` through `file://`.
 **P/N**, **Page Up/Page Down**, and **Home/End** navigate the PDF while
 dropdowns, buttons, or checkboxes retain focus. Arrow keys still change a focused
 dropdown option. Text editing and Ctrl+Shift+Arrow keep their usual shortcuts.
+
+In Read, the cursor changes to a hand over active links.
+Page turns and links add their starting view to the history, including links
+within a page. A new jump clears the forward history. Reloading the same
+source keeps the history. Opening a different file starts a new history.
 
 Internal links keep your zoom and scroll to their destination. Sidebar bookmarks go
 to the destination page. If a link has an invalid destination, the viewer reports

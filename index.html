@@ -8,7 +8,13 @@
     body { font-family: Arial, margin: 20px; }
     #controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
     #controls button,#controls select,#controls label { cursor: pointer; }
-    #pageIndicator { margin-left: auto; margin-right: 10px; }
+    #pageJump { margin-left: auto; display: flex; align-items: center; gap: .35rem; }
+    #pageNumber { width: 5ch; text-align: right; }
+    #pageNumber[aria-invalid="true"] { outline: 2px solid #9c3200; }
+    #pageIndicator {
+      position: absolute; width: 1px; height: 1px; overflow: hidden;
+      clip-path: inset(50%); white-space: nowrap;
+    }
 
     #viewerLayout { display: flex; align-items: flex-start; }
     #navigationColumn { flex: none; width: 20vw; min-width: 0; }
@@ -145,6 +151,9 @@
       cursor: text;
       transform-origin: 0 0;
     }
+    #canvasWrapper[data-link-hover] #pdfCanvas,
+    #canvasWrapper[data-link-hover] .textLayer,
+    #canvasWrapper[data-link-hover] .textLayer span { cursor: pointer; }
     .textLayer ::selection { background: rgba(0, 95, 209, 0.32); color: transparent; }
     .textLayer br::selection { background: transparent; }
     body > canvas.hiddenCanvasElement { display: none; }
@@ -168,7 +177,7 @@
       font-size: 12px;
       white-space: nowrap;
     }
-    #reloadStatus, #copyStatus, #linkStatus:not(:empty) { color: #9c3200; margin-top: 10px; overflow-wrap: anywhere; }
+    #reloadStatus, #copyStatus, #linkStatus:not(:empty), #pageJumpStatus:not(:empty) { color: #9c3200; margin-top: 10px; overflow-wrap: anywhere; }
     #coordinates { margin-top:10px; font-size:14px; }
 
     #externalLinkDialog {
@@ -225,7 +234,14 @@
     <button id="thumbnailsToggle" type="button" aria-controls="thumbnailsPanel" aria-expanded="false">Thumbnails</button>
     <button id="bookmarksToggle" type="button" aria-controls="bookmarksPanel" aria-expanded="false">Bookmarks</button>
     <button id="helpBtn" title="Help (H or Esc)">Help</button>
-    <span id="pageIndicator">Page 0 / 0</span>
+    <form id="pageJump">
+      <button id="goPage" type="submit" disabled>Go</button>
+      <label for="pageNumber">Page</label>
+      <input id="pageNumber" type="text" inputmode="numeric" value="0"
+             aria-describedby="pageTotal pageJumpStatus" disabled>
+      <span id="pageTotal">/ 0</span>
+    </form>
+    <span id="pageIndicator" role="status">Page 0 / 0</span>
   </div>
 
   <div id="viewerLayout">
@@ -254,6 +270,7 @@
         </div>
       </div>
       <div id="linkStatus" role="status" aria-live="polite"></div>
+      <div id="pageJumpStatus" role="status"></div>
       <div id="reloadStatus" role="status" aria-live="polite"></div>
       <div id="copyStatus" role="status" aria-live="polite"></div>
       <div id="coordinates">Coordinates: (hover on PDF)</div>
@@ -276,11 +293,13 @@
         <li><strong>Load PDF</strong>: Click or drag &amp; drop</li>
         <li><strong>Prev Page</strong>: <kbd>P</kbd>, <kbd>Page Up</kbd> or <kbd>Ctrl+Left</kbd></li>
         <li><strong>Next Page</strong>: <kbd>N</kbd>, <kbd>Page Down</kbd> or <kbd>Ctrl+Right</kbd></li>
+        <li><strong>Jump to page</strong>: Edit the page number and press Enter or Go.</li>
+        <li><strong>View history</strong>: B goes back and F goes forward, restoring page, zoom and scroll.</li>
         <li><strong>First / Last Page</strong>: <kbd>Home</kbd> / <kbd>End</kbd></li>
         <li><strong>Thumbnails and Bookmarks</strong> open the left navigation panels. Select a preview or bookmark to go to its page.</li>
         <li>Drag the divider or focus it and press Left or Right to resize the panels.</li>
         <li><strong>Mode</strong>: Coordinates measures and copies positions. In Read, drag across or long-press embedded text to select it and use the browser’s Copy command. Pan with one finger.</li>
-        <li><strong>PDF references</strong>: In Read, click or tap an internal link, or use Tab and Enter. The link keeps your current zoom.</li>
+        <li><strong>PDF references</strong>: In Read, click or tap an internal link, or use Tab and Enter. The cursor changes to a hand over active links. Internal links keep your current zoom.</li>
         <li><strong>Web links</strong>: In Read, review the full HTTP or HTTPS address and choose Cancel or Open in new tab.</li>
         <li>Image-only pages remain visible and measurable. Read selects embedded PDF text.</li>
         <li><strong>Move Crosshair</strong>: <kbd>Alt+‹/›/^/ˇ</kbd></li>

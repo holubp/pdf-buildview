@@ -150,14 +150,14 @@ export class ReloadController {
     try { await candidate.destroy?.(); } catch { /* A retired worker cannot invalidate the active document. */ }
   }
 
-  navigate(change, { guard, reportError = this.report } = {}) {
+  navigate(change, { guard, reportError = this.report, onCommit } = {}) {
     const epoch = this.epoch;
     const current = () => epoch === this.epoch && (!guard || guard());
     return this.enqueue(async () => {
       if (!this.active || !current()) return false;
-      let candidate;
+      let candidate, before;
       try {
-        const before = this.getView();
+        before = this.getView();
         const view = { ...before, ...(typeof change === 'function' ? change(before) : change) };
         view.page = Math.min(Math.max(1, view.page), this.active.doc?.numPages ?? Infinity);
         if (!view.linkDestination && Object.keys(before).every(key => before[key] === view[key])) return true;
@@ -166,12 +166,13 @@ export class ReloadController {
         this.commit(candidate, view);
         this.active = { ...candidate, bytes: this.active.bytes };
         // Navigating the retained document must not hide a failed-reload warning.
-        return true;
       } catch (error) {
         candidate?.release?.();
         if (!guard || current()) reportError(`Could not display this page: ${error.message}`);
         return false;
       }
+      onCommit?.(before, this.getView());
+      return true;
     });
   }
 }

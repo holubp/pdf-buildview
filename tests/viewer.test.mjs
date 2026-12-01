@@ -63,6 +63,7 @@ class Element {
   set textContent(value) { this._text = value; this.replaceChildren(); }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
+  hasAttribute(name) { return this.attributes.has(name); }
   removeAttribute(name) { this.attributes.delete(name); }
   get firstChild() { return this.children[0] ?? null; }
   get childNodes() { return this.children; }
@@ -126,7 +127,7 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
     'pageIndicator', 'coordinates', 'tooltip', 'reloadStatus', 'copyStatus'];
   const nodes = Object.fromEntries(names.map(id => [id, new Element(id)]));
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  for (const id of ['linkStatus', 'modeSelect', 'pageSurface', 'navigationColumn', 'navigationResize', 'thumbnailsToggle', 'thumbnailsPanel',
+  for (const id of ['pageJump', 'pageNumber', 'goPage', 'pageTotal', 'pageJumpStatus', 'linkStatus', 'modeSelect', 'pageSurface', 'navigationColumn', 'navigationResize', 'thumbnailsToggle', 'thumbnailsPanel',
     'thumbnailsViewport', 'thumbnailsRows', 'thumbnailsStatus', 'bookmarksToggle',
     'bookmarksPanel', 'bookmarksList', 'bookmarksStatus', 'externalLinkDialog', 'externalLinkTitle',
     'externalLinkUrl', 'externalLinkCancel', 'externalLinkOpen']) {
@@ -138,6 +139,7 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
     element.type = attributes.match(/\btype="([^"]+)"/)?.[1] || { button: 'submit', select: 'select-one' }[tag] || '';
     if (tag === 'dialog') element.open = false;
     element.hidden = /\bhidden(?:\s|$)/.test(attributes);
+    element.disabled = /\bdisabled(?:\s|$)/.test(attributes);
     for (const [, name, value] of attributes.matchAll(/\s((?:aria-[\w-]+)|role|tabindex)="([^"]+)"/g)) {
       element.setAttribute(name, value);
     }
@@ -162,6 +164,7 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
   doc.body.append(...Object.values(nodes));
   nodes.canvasWrapper.append(nodes.pdfCanvas, nodes.overlayCanvas, nodes.tooltip);
   nodes.helpOverlay.append(nodes.closeHelp);
+  nodes.pageJump?.append(nodes.goPage, nodes.pageNumber, nodes.pageTotal);
   if (nodes.pageSurface) nodes.canvasWrapper.append(nodes.pageSurface);
   nodes.navigationColumn.append(nodes.thumbnailsPanel, nodes.bookmarksPanel);
   nodes.thumbnailsPanel.append(nodes.thumbnailsStatus, nodes.thumbnailsViewport);
@@ -2449,5 +2452,277 @@ test('repair: repeated corrupt-version metadata backs off but a new version jump
   await h.tick();
   assert.equal(h.app.controller.version, 'v3');
   assert.equal(h.pdfRequests().length, 3);
+  h.app.dispose();
+});
+
+test('Read hover uses the hand cursor only on actionable parts of the current page', async () => {
+  const h = setup({ annotations: ({ page }) => page !== 1 ? [] : [
+    link([10, 340, 80, 390], fitLink(2), { quadPoints: new Float32Array([
+      10, 390, 80, 390, 10, 380, 80, 380,
+      10, 350, 80, 350, 10, 340, 80, 340,
+    ]) }),
+    { ...externalAnnotation, rect: [100, 380, 150, 390] },
+  ] });
+  await h.app.ready; await h.choose();
+  const wrapper = h.nodes.canvasWrapper;
+  const hasHand = () => wrapper.getAttribute('data-link-hover') !== null;
+  const hover = (x, y, pointerType = 'mouse') =>
+    wrapper.emit('pointermove', pointer(x, y, { pointerType }));
+
+  await hover(30, 20);
+  assert.equal(hasHand(), false, 'Coordinates still measures link positions');
+  await h.setMode('read'); await flush();
+  assert.equal((await hover(30, 20)).defaultPrevented, false);
+  assert.equal(hasHand(), true);
+  await hover(30, 60);
+  assert.equal(hasHand(), false, 'the gap between link quads is inert');
+  await hover(180, 20);
+  assert.equal(hasHand(), true, 'external links use the same cursor');
+  await hover(180, 20, 'touch');
+  assert.equal(hasHand(), false);
+  await hover(180, 20);
+  await wrapper.emit('pointerleave');
+  assert.equal(hasHand(), false);
+  await hover(30, 20);
+  await h.setMode('coordinates');
+  assert.equal(hasHand(), false, 'switching modes clears the cursor');
+  await h.setMode('read'); await flush();
+  await hover(30, 20);
+  await h.key('n');
+  assert.equal(hasHand(), false, 'a page commit clears old link hover');
+  h.app.dispose();
+});
+
+test('page number form jumps by submit and reports invalid values without navigation', async () => {
+  const h = setup(); await h.app.ready;
+  const { pageJump, pageNumber, goPage, pageTotal, pageJumpStatus } = h.nodes;
+  assert.ok(pageJump && pageNumber && goPage, 'page number form missing');
+  assert.equal(pageNumber.disabled, true);
+  assert.equal(goPage.disabled, true);
+  await h.choose();
+  assert.equal(pageNumber.value, '1');
+  assert.equal(pageTotal.textContent, '/ 4');
+  assert.equal(pageNumber.disabled, false);
+  pageNumber.focus();
+  pageNumber.value = '3';
+  assert.equal((await pageJump.emit('submit')).defaultPrevented, true);
+  assert.equal(h.doc.activeElement?.id, 'goPage');
+  assert.equal(h.app.controller.active.page, 3);
+  assert.equal(pageNumber.value, '3');
+  for (const invalid of ['', '0', '5', '2.5', 'Infinity']) {
+    pageNumber.value = invalid;
+    await pageJump.emit('submit');
+    assert.equal(h.app.controller.active.page, 3);
+    assert.equal(pageNumber.getAttribute('aria-invalid'), 'true');
+    assert.match(pageJumpStatus.textContent, /1.*4/);
+  }
+  pageNumber.value = '2';
+  await pageJump.emit('submit');
+  assert.equal(h.app.controller.active.page, 2);
+  assert.equal(pageNumber.getAttribute('aria-invalid'), null);
+  h.app.dispose();
+});
+
+test('B/F restore page, zoom and both scroll owners and a new jump clears F', async () => {
+  const h = setup(); await h.app.ready; await h.choose();
+  const { canvasContainer, zoomSelect } = h.nodes;
+  const move = (x, y, containerX, containerY) => {
+    Object.assign(h.win, { scrollX: x, scrollY: y });
+    Object.assign(canvasContainer, { scrollLeft: containerX, scrollTop: containerY });
+  };
+  const scroll = () => [h.win.scrollX, h.win.scrollY, canvasContainer.scrollLeft, canvasContainer.scrollTop];
+  move(40, 260, 25, 16);
+  await h.key('n');
+  zoomSelect.value = '2.0'; await zoomSelect.emit('change');
+  move(70, 310, 35, 29);
+  assert.equal((await h.key('b', { target: zoomSelect })).defaultPrevented, true);
+  assert.equal(h.app.controller.active.page, 1);
+  assert.equal(h.app.controller.active.scale, 1.5);
+  assert.deepEqual(scroll(), [40, 260, 25, 16]);
+  await h.key('f');
+  assert.equal(h.app.controller.active.page, 2);
+  assert.equal(h.app.controller.active.scale, 2);
+  assert.deepEqual(scroll(), [70, 310, 35, 29]);
+  await h.key('b');
+  await h.key('End');
+  assert.equal(h.app.controller.active.page, 4);
+  assert.equal((await h.key('f')).defaultPrevented, false);
+  assert.equal(h.app.controller.active.page, 4);
+  h.app.dispose();
+});
+
+test('B/F restore a same-page reference and ignore editable fields', async () => {
+  const h = setup({ annotations: () => [link([10, 340, 80, 390], [0, { name: 'XYZ' }, 40, 200, null])] });
+  await h.app.ready; await h.choose(); await h.setMode('read'); await flush();
+  const origin = [h.win.scrollX, h.win.scrollY];
+  await linksIn(h.nodes.pageSurface)[0].emit('click', { detail: 0 });
+  const destination = [h.win.scrollX, h.win.scrollY];
+  assert.notDeepEqual(destination, origin);
+  assert.equal(h.app.controller.active.page, 1);
+  const field = h.nodes.pageNumber || new Element('', 'INPUT', 'text');
+  assert.equal((await h.key('b', { target: field })).defaultPrevented, false);
+  assert.deepEqual([h.win.scrollX, h.win.scrollY], destination);
+  await h.key('b');
+  assert.deepEqual([h.win.scrollX, h.win.scrollY], origin);
+  await h.key('f');
+  assert.deepEqual([h.win.scrollX, h.win.scrollY], destination);
+  h.app.dispose();
+});
+
+test('B/F keep history through reload and discard it after a different PDF opens', async () => {
+  const h = setup({ server: true }); await h.app.ready;
+  await h.key('n');
+  h.setServer('new-content', 'v2'); await h.key('r');
+  await h.key('b');
+  assert.equal(h.app.controller.active.page, 1);
+  await h.key('f');
+  assert.equal(h.app.controller.active.page, 2);
+  await h.choose('other');
+  assert.equal((await h.key('b')).defaultPrevented, false);
+  assert.equal(h.app.controller.active.page, 2);
+  h.app.dispose();
+});
+
+test('queued B/F follows a pending page turn using committed history', async () => {
+  const h = setup(); await h.app.ready; await h.choose();
+  const next = h.key('n');
+  const back = h.key('b');
+  const forward = h.key('f');
+  await Promise.all([next, back, forward]);
+  assert.equal(h.app.controller.active.page, 2);
+  await h.key('b');
+  assert.equal(h.app.controller.active.page, 1);
+  h.app.dispose();
+});
+
+test('F with no forward view cannot cancel an internal link whose render is pending', async () => {
+  const rendering = deferred();
+  let started = false;
+  const h = setup({ annotations: () => [link([10, 340, 80, 390], fitLink(2))],
+    configurePDF(pdf) {
+      const getPage = pdf.getPage.bind(pdf);
+      pdf.getPage = async page => {
+        const proxy = await getPage(page);
+        if (page === 2) proxy.render = () => {
+          started = true;
+          return { promise: rendering.promise };
+        };
+        return proxy;
+      };
+    },
+  });
+  await h.app.ready; await h.choose(); await h.setMode('read'); await flush();
+  const linkClick = linksIn(h.nodes.pageSurface)[0].emit('click', { detail: 0 });
+  await flush();
+  assert.equal(started, true);
+  const forward = h.key('f');
+  rendering.resolve();
+  await Promise.all([linkClick, forward]);
+  assert.equal(h.app.controller.active.page, 2);
+  h.app.dispose();
+});
+
+test('page number returns to the displayed page when the requested page cannot render', async () => {
+  const h = setup({ configurePDF(pdf) {
+    const getPage = pdf.getPage.bind(pdf);
+    pdf.getPage = async page => {
+      const proxy = await getPage(page);
+      if (page === 2) proxy.render = () => ({ promise: Promise.reject(Error('page unavailable')) });
+      return proxy;
+    };
+  } });
+  await h.app.ready; await h.choose();
+  h.nodes.pageNumber.value = '2';
+  await h.nodes.pageJump.emit('submit');
+  assert.equal(h.app.controller.active.page, 1);
+  assert.equal(h.nodes.pageNumber.value, '1');
+  assert.match(h.nodes.reloadStatus.textContent, /page unavailable/);
+  h.app.dispose();
+});
+
+test('a same-source reread preserves a focused page-number draft', async () => {
+  const h = setup({ server: true }); await h.app.ready;
+  h.nodes.pageNumber.focus();
+  h.nodes.pageNumber.value = '3';
+  await h.nodes.pageNumber.emit('input');
+  h.setServer('new-content', 'v2');
+  await h.app.controller.reload();
+  assert.equal(h.app.controller.active.page, 1);
+  assert.equal(h.nodes.pageNumber.value, '3');
+  await h.nodes.pageJump.emit('submit');
+  assert.equal(h.app.controller.active.page, 3);
+  h.app.dispose();
+});
+
+test('a queued page-number jump belongs to the source used to validate it', async () => {
+  for (const replacement of ['other', 'bad-load']) {
+    const h = setup(); await h.app.ready; await h.choose();
+    const waiting = deferred();
+    const selecting = h.app.controller.select({
+      kind: 'snapshot', reloadable: false, async read() {
+        await waiting.promise;
+        return { bytes: bytes(replacement) };
+      },
+    });
+    h.nodes.pageNumber.value = '4';
+    const submit = h.nodes.pageJump.emit('submit');
+    waiting.resolve();
+    await Promise.all([selecting, submit]);
+    const expected = replacement === 'other' ? 1 : 4;
+    assert.equal(h.app.controller.active.page, expected);
+    assert.equal(h.nodes.pageNumber.value, String(expected));
+    h.app.dispose();
+  }
+});
+
+test('B waiting for history cannot supersede a newer bookmark activation', async () => {
+  const rendering = deferred();
+  let started = false;
+  const h = setup({ configurePDF(pdf) {
+    pdf.getOutline = async () => [{ title: 'Last page', dest: fitLink(4) }];
+    const getPage = pdf.getPage.bind(pdf);
+    pdf.getPage = async page => {
+      const proxy = await getPage(page);
+      if (page === 2) proxy.render = () => {
+        started = true;
+        return { promise: rendering.promise };
+      };
+      return proxy;
+    };
+  } });
+  await h.app.ready; await h.choose();
+  await h.nodes.bookmarksToggle.emit('click'); await flush();
+  const next = h.key('n');
+  await flush();
+  assert.equal(started, true);
+  const back = h.key('b');
+  const bookmark = h.nodes.bookmarksList.firstChild.firstChild.emit('click');
+  await flush();
+  rendering.resolve();
+  await Promise.all([next, back, bookmark]);
+  assert.equal(h.app.controller.active.page, 4);
+  h.app.dispose();
+});
+
+test('Read hover updates when delayed annotations become clickable under a stationary pointer', async () => {
+  const annotations = deferred();
+  const h = setup({ annotations: () => annotations.promise });
+  await h.app.ready; await h.choose(); await h.setMode('read'); await flush();
+  const wrapper = h.nodes.canvasWrapper;
+  await wrapper.emit('pointermove', pointer(30, 20, { pointerType: 'mouse' }));
+  assert.equal(wrapper.hasAttribute('data-link-hover'), false);
+  annotations.resolve([link([10, 340, 80, 390], fitLink(2))]);
+  await flush();
+  assert.equal(wrapper.hasAttribute('data-link-hover'), true);
+  const surface = h.nodes.pdfCanvas;
+  const initialRect = surface.getBoundingClientRect();
+  surface.getBoundingClientRect = () => ({ ...initialRect, top: initialRect.top + 100 });
+  await h.win.emit('scroll');
+  assert.equal(wrapper.hasAttribute('data-link-hover'), false);
+  surface.getBoundingClientRect = () => initialRect;
+  await h.nodes.canvasContainer.emit('scroll');
+  assert.equal(wrapper.hasAttribute('data-link-hover'), true);
+  await wrapper.emit('pointerleave');
+  assert.equal(wrapper.hasAttribute('data-link-hover'), false);
   h.app.dispose();
 });

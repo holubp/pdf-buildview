@@ -100,6 +100,13 @@ from syntax checks and disclose any that were not run.
 
 ## Navigation and panel guardrails
 
+- Record B/F history only for committed page and destination changes. Store zoom
+  and both scroll offsets. Keep the two history stacks bounded, preserve them
+  through same-source reload, and clear them on a successful source change.
+- Use the page number form for Enter and Go. Keep editing and modified shortcuts
+  native. Derive link hover from the clipped actionable regions and clear hover
+  when a committed view is retired.
+
 - Route P/N, PageUp/PageDown and Home/End before the broad editable-field guard
   for non-text controls. Cancel handled defaults synchronously; protect actual
   text entry, contenteditable, composition and reserved modifier combinations.

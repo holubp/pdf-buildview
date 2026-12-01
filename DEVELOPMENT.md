@@ -96,6 +96,22 @@ Zoom synchronization uses exact HTML option strings, including `1.0` and `2.0`.
 P/N, Page Up/Page Down, and Home/End navigate with toolbar controls focused.
 The handler cancels the browser default synchronously for any handled page key.
 Relative turns and End use the current document when their queued command runs.
+
+The page number form accepts an in-range integer. Enter and Go submit through
+the same navigation path. A valid submission ends field editing so page shortcuts
+work immediately. A focused draft survives same-source commits. A submitted jump
+applies only to the source used to validate it, and the field returns to the
+displayed page if rendering fails. B and F traverse up to 100 view snapshots per
+direction.
+Snapshots contain the page, zoom, and both window and container scroll offsets.
+Record history after successful navigation, including same-page link scrolls.
+A new jump clears forward history. A successful reread keeps history for the same
+source and removes entries beyond its current page count. Opening another source
+starts a new history.
+
+Read-mode link hover uses the same clipped annotation regions as click activation.
+It clears hover when a surface retires and checks the stationary pointer again
+when annotations load or scrolling changes the link positions.
 Coordinates use PDF points (72 per inch), CSS pixels divided by zoom, and exact
 physical-unit factors; DPR affects the drawing buffer, not physical coordinates.
 

@@ -6,7 +6,7 @@ const LONG_PRESS_MS = 500;
 // PDF annotation flags: Invisible, Hidden, NoView.
 const NON_DISPLAY_FLAGS = 1 | 2 | 32;
 
-export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onExternalLink, onFocusLost }) {
+export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onExternalLink, onFocusLost, onLinksChanged }) {
   let page = null, mode = 'coordinates', current = null, press = null, release = null;
 
   function pageHasSelection() {
@@ -86,6 +86,7 @@ export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onExter
   function retire() {
     const previous = current;
     current = null;
+    onLinksChanged();
     cancelLinkGesture();
     if (!previous) return;
     const selection = doc.getSelection?.();
@@ -181,6 +182,7 @@ export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onExter
       view.links = links;
       view.linkLayer = layer;
       host.append(layer);
+      onLinksChanged();
     } catch {
       // Failed annotation extraction must leave the canvas, text and reload status alone.
     }
@@ -200,6 +202,7 @@ export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onExter
   }
 
   return {
+    hasLinkAt(point) { return Boolean(hitLink(point)); },
     beginLinkGesture(event, point) {
       cancelLinkGesture();
       if (event.isPrimary === false || !primaryClick(event) || pageHasSelection()) return;
