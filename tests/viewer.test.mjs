@@ -120,14 +120,14 @@ class Element {
 }
 
 function setup({ server = false, picker, metadata, pdfResponse, clipboardError = false, dpr = 2,
-  innerWidth = 1200, configurePDF, annotations, renderText, clipboardWrite } = {}) {
+  innerWidth = 1200, configurePDF, annotations, renderText, clipboardWrite, debug = false } = {}) {
   assert.ok(readyAPI, 'browser integration is missing');
   const names = ['fileInput', 'openFile', 'prevPage', 'nextPage', 'zoomSelect', 'unitSelect', 'autoCopy', 'autoRefresh',
     'retainViewport', 'helpBtn', 'helpOverlay', 'closeHelp', 'canvasContainer', 'canvasWrapper', 'pdfCanvas', 'overlayCanvas',
     'pageIndicator', 'coordinates', 'tooltip', 'reloadStatus', 'copyStatus'];
   const nodes = Object.fromEntries(names.map(id => [id, new Element(id)]));
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  for (const id of ['pageJump', 'pageNumber', 'goPage', 'pageTotal', 'pageJumpStatus', 'linkStatus', 'modeSelect', 'pageSurface', 'navigationColumn', 'navigationResize', 'thumbnailsToggle', 'thumbnailsPanel',
+  for (const id of ['startupStatus', 'viewerDiagnostics', 'viewerTrace', 'pageJump', 'pageNumber', 'goPage', 'pageTotal', 'pageJumpStatus', 'linkStatus', 'modeSelect', 'pageSurface', 'navigationColumn', 'navigationResize', 'thumbnailsToggle', 'thumbnailsPanel',
     'thumbnailsViewport', 'thumbnailsRows', 'thumbnailsStatus', 'bookmarksToggle',
     'bookmarksPanel', 'bookmarksList', 'bookmarksStatus', 'externalLinkDialog', 'externalLinkTitle',
     'externalLinkUrl', 'externalLinkCancel', 'externalLinkOpen']) {
@@ -179,6 +179,7 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
   const win = new Element();
   let now = 0;
   win.performance = { now: () => now };
+  win.location = { hash: debug ? '#debug' : '' };
   const opened = [];
   Object.assign(win, { innerWidth, innerHeight: 900, devicePixelRatio: dpr, scrollX: 31, scrollY: 419,
     open(...args) { opened.push(args); },
@@ -252,12 +253,12 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
   const requests = [];
   const fetcher = async (url, options) => {
     requests.push({ url, options });
-    if (url === '/api/source') return { ok: server, json: async () => metadata ? metadata() : ({ available: server, ready: true, version }) };
+    if (url === '/api/source') return { ok: server, status: server ? 200 : 404, json: async () => metadata ? metadata() : ({ available: server, ready: true, version }) };
     const response = { ok: true, headers: { get: () => version }, arrayBuffer: async () => bytes(body).buffer };
     return pdfResponse ? pdfResponse(response) : response;
   };
   const app = createViewer({ pdfjsLib, doc, win, nav, fetcher });
-  return { app, nodes, doc, win, copied, opened, documents, renders, timers, requests, pageReads, outlineReads, textRequests, textCancellations,
+  return { app, workerSrc: pdfjsLib.GlobalWorkerOptions.workerSrc, nodes, doc, win, copied, opened, documents, renders, timers, requests, pageReads, outlineReads, textRequests, textCancellations,
     async setMode(mode) {
       assert.ok(nodes.modeSelect, 'mode control is missing');
       nodes.modeSelect.value = mode;
@@ -2725,4 +2726,88 @@ test('Read hover updates when delayed annotations become clickable under a stati
   await wrapper.emit('pointerleave');
   assert.equal(wrapper.hasAttribute('data-link-hover'), false);
   h.app.dispose();
+});
+
+
+test('PDF.js resolves the worker from its own module without duplicating the directory', async () => {
+  const h = setup(); await h.app.ready;
+  try {
+    const pdfModule = new URL('../pdfjs/pdf.mjs', import.meta.url);
+    assert.equal(new URL(h.workerSrc, pdfModule).href, new URL('./pdf.worker.mjs', pdfModule).href);
+  } finally {
+    h.app.dispose();
+  }
+});
+
+test('startup diagnostics distinguish a missed server discovery from a PDF render failure', async () => {
+  const unreachable = setup({ server: true, metadata() { throw Error('connection lost'); } });
+  await unreachable.app.ready;
+  assert.match(unreachable.nodes.startupStatus?.textContent || '', /server.*connection lost/i);
+  unreachable.app.dispose();
+
+  const broken = setup({ server: true });
+  broken.setServer('bad-render', 'v1');
+  await broken.app.ready;
+  assert.match(broken.nodes.startupStatus?.textContent || '', /render.*page 1/i);
+  assert.match(broken.nodes.startupStatus?.textContent || '', /render failed/i);
+  await broken.choose();
+  assert.equal(broken.nodes.startupStatus.textContent, '');
+  broken.app.dispose();
+});
+
+
+test('debug trace shows the raster and committed page and static hosting prompts for a file', async () => {
+  const h = setup({ debug: true }); await h.app.ready;
+  assert.equal(h.nodes.viewerDiagnostics.hidden, false);
+  assert.match(h.nodes.startupStatus.textContent, /choose or drop/i);
+  await h.choose();
+  assert.equal(h.nodes.startupStatus.textContent, '');
+  assert.match(h.nodes.viewerTrace.textContent, /Page raster: 900 × 1200 pixels/);
+  assert.match(h.nodes.viewerTrace.textContent, /Displayed page 1 of 4/);
+  h.app.dispose();
+});
+
+test('Read opens the external confirmation on a native short tap without a follow-up click', async () => {
+  const h = await externalLinkViewer();
+  const text = h.nodes.pageSurface.children.find(child => child.className === 'textLayer').firstChild;
+  const finger = touch(39, text, 42, 52);
+  await text.emit('touchstart', { touches: [finger], changedTouches: [finger], timeStamp: 100 });
+  const end = await text.emit('touchend', { touches: [], changedTouches: [finger], timeStamp: 170 });
+  assert.equal(end.defaultPrevented, true);
+  assert.equal(h.nodes.externalLinkDialog.open, true);
+  assert.equal(h.nodes.externalLinkUrl.textContent, externalUrl);
+  assert.deepEqual(h.opened, []);
+  await text.emit('click', pointer(30, 30, { pointerType: 'touch', pointerId: 7, timeStamp: 171 }));
+  assert.equal(h.nodes.externalLinkDialog.open, true);
+  await h.nodes.externalLinkOpen.emit('click', { detail: 1 });
+  await h.nodes.externalLinkOpen.emit('click', { detail: 0, pointerType: 'touch' });
+  assert.equal(h.nodes.externalLinkDialog.open, true);
+  assert.deepEqual(h.opened, [], 'an orphan compatibility click cannot confirm the prompt');
+  const confirm = h.nodes.externalLinkOpen;
+  const confirmFinger = touch(40, confirm, 110, 150);
+  await sendTouch(confirm, 'touchstart', [confirmFinger], [confirmFinger]);
+  await h.nodes.externalLinkOpen.emit('click', { detail: 1 });
+  assert.equal(h.opened.length, 1, 'a separate tap can confirm');
+  h.app.dispose();
+});
+
+test('Read leaves a native text drag or long press alone', async () => {
+  for (const kind of ['drag', 'long press', 'cancel']) {
+    const h = await externalLinkViewer();
+    const text = h.nodes.pageSurface.children.find(child => child.className === 'textLayer').firstChild;
+    const finger = touch(39, text, 42, 52);
+    await text.emit('touchstart', { touches: [finger], changedTouches: [finger], timeStamp: 100 });
+    if (kind === 'drag') {
+      const moved = { ...finger, clientX: 75 };
+      await text.emit('touchmove', { touches: [moved], changedTouches: [moved], timeStamp: 130 });
+    }
+    if (kind === 'cancel') {
+      await text.emit('touchcancel', { touches: [], changedTouches: [finger], timeStamp: 140 });
+    }
+    const end = await text.emit('touchend', { touches: [], changedTouches: [finger],
+      timeStamp: kind === 'long press' ? 800 : 170 });
+    assert.equal(end.defaultPrevented, false, kind);
+    assert.equal(h.nodes.externalLinkDialog.open, false, kind);
+    h.app.dispose();
+  }
 });

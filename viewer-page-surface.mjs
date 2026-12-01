@@ -34,9 +34,9 @@ export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onExter
     return event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
   }
 
-  function activateLink(link) {
+  function activateLink(link, fromTap = false) {
     if (current !== link.view) return;
-    if (link.url) return onExternalLink(link.url, link.control);
+    if (link.url) return onExternalLink(link.url, link.control, fromTap);
     return onInternalLink(link.destination);
   }
 
@@ -213,13 +213,17 @@ export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onExter
       if (press && press.id === event.pointerId &&
           Math.hypot(point[0] - press.point[0], point[1] - press.point[1]) > CLICK_SLOP) cancelLinkGesture();
     },
-    endLinkGesture(event, point) {
+    endLinkGesture(event, point, acceptTap) {
       const start = press;
       cancelLinkGesture();
       if (!start || start.id !== event.pointerId || !primaryClick(event) ||
           event.timeStamp - start.timeStamp >= LONG_PRESS_MS ||
           Math.hypot(point[0] - start.point[0], point[1] - start.point[1]) > CLICK_SLOP ||
           pageHasSelection() || hitLink(point) !== start.link) return;
+      if (acceptTap) {
+        acceptTap();
+        return activateLink(start.link, true);
+      }
       release = { link: start.link, id: start.id, timeStamp: event.timeStamp };
     },
     clickLink(event, point) {

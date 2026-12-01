@@ -106,6 +106,9 @@ from syntax checks and disclose any that were not run.
 - Use the page number form for Enter and Go. Keep editing and modified shortcuts
   native. Derive link hover from the clipped actionable regions and clear hover
   when a committed view is retired.
+- Handle short Read-mode touches without requiring a compatibility click. A
+  touch that opens an external-link prompt cannot also confirm it. Preserve
+  native long-press selection, scrolling, and the pinch ownership guards.
 
 - Route P/N, PageUp/PageDown and Home/End before the broad editable-field guard
   for non-text controls. Cancel handled defaults synchronously; protect actual

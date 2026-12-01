@@ -19,6 +19,8 @@ from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver import ActionChains, Keys
 from selenium.webdriver.chrome.service import Service as ChromeService
 from selenium.webdriver.firefox.service import Service as FirefoxService
+from selenium.webdriver.common.actions.action_builder import ActionBuilder
+from selenium.webdriver.common.actions.pointer_input import PointerInput
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import Select, WebDriverWait
 
@@ -214,6 +216,16 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
         return [rect.left + canvas.clientLeft, rect.top + canvas.clientTop];
     """, node("pdfCanvas"))
     x, y = round(left + 55), round(top + 288)
+    if os.environ["PDF_BROWSER"] == "chrome":
+        tap = ActionBuilder(browser, mouse=PointerInput("touch", "pdf-link-tap"))
+        tap.pointer_action.move_to_location(x, y)
+        tap.pointer_action.pointer_down()
+        tap.pointer_action.pointer_up()
+        tap.perform()
+        wait.until(lambda _: node("externalLinkDialog").get_attribute("open"))
+        assert node("externalLinkUrl").text == external_url
+        assert browser.window_handles == [original] and len(requests) == initial_requests
+        node("externalLinkCancel").click()
     hover = ActionChains(browser)
     hover.w3c_actions.pointer_action.move_to_location(x, y)
     hover.perform()

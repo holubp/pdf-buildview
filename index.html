@@ -16,6 +16,8 @@
       clip-path: inset(50%); white-space: nowrap;
     }
 
+    #startupStatus:empty { display: none; }
+    #viewerTrace { white-space: pre-wrap; overflow-wrap: anywhere; }
     #viewerLayout { display: flex; align-items: flex-start; }
     #navigationColumn { flex: none; width: 20vw; min-width: 0; }
     #navigationResize {
@@ -244,6 +246,12 @@
     <span id="pageIndicator" role="status">Page 0 / 0</span>
   </div>
 
+  <p id="startupStatus" role="status">Starting PDF viewer…</p>
+  <noscript>Enable JavaScript to load the PDF viewer.</noscript>
+  <details id="viewerDiagnostics" hidden>
+    <summary>Viewer diagnostics</summary>
+    <pre id="viewerTrace"></pre>
+  </details>
   <div id="viewerLayout">
     <div id="navigationColumn" hidden>
       <section class="navigationPanel" id="thumbnailsPanel" aria-labelledby="thumbnailsToggle" tabindex="-1" hidden>
@@ -318,7 +326,12 @@
     </div>
   </dialog>
 
-  <script type="module" src="viewer.mjs"></script>
+  <script type="module">
+    import('./viewer.mjs').catch(error => {
+      document.getElementById('startupStatus').textContent =
+        'Viewer module could not load: ' + error.message;
+    });
+  </script>
 </body>
 </html>
 

@@ -17,7 +17,8 @@ function isTextEditing(target) {
 }
 
 export function createViewer({ pdfjsLib, doc = document, win = window, nav = navigator, fetcher = fetch }) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = './pdfjs/pdf.worker.mjs';
+  // The fallback imports from inside pdfjs/pdf.mjs. Give both worker paths an absolute URL.
+  pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdfjs/pdf.worker.mjs', import.meta.url).href;
   const el = id => doc.getElementById(id);
   const fileInput = el('fileInput'), zoomSelect = el('zoomSelect'), unitSelect = el('unitSelect');
   const canvas = el('pdfCanvas'), overlay = el('overlayCanvas'), wrapper = el('canvasWrapper');
@@ -53,14 +54,35 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     target.addEventListener(name, fn, options);
     listeners.push(() => target.removeEventListener(name, fn, options));
   };
-  const report = text => { el('reloadStatus').textContent = text; };
+  const startupStatus = el('startupStatus');
+  const debug = win.location?.hash === '#debug';
+  const diagnostics = el('viewerDiagnostics'), viewerTrace = el('viewerTrace');
+  const trace = [];
+  if (debug) {
+    diagnostics.hidden = false;
+    diagnostics.open = true;
+  }
+  function log(message) {
+    if (!debug) return;
+    if (trace.length === 30) trace.shift();
+    trace.push(message);
+    viewerTrace.textContent = trace.join('\n');
+  }
+  function startup(message) {
+    if (!controller.active) startupStatus.textContent = message;
+    log(message);
+  }
+  const report = text => {
+    el('reloadStatus').textContent = text;
+    if (text) startup(text);
+  };
   const getView = () => ({ page, scale, x: win.scrollX, y: win.scrollY,
     containerX: container.scrollLeft, containerY: container.scrollTop });
 
-  function onExternalLink(url, invoker) {
+  function onExternalLink(url, invoker, fromTap) {
     if (pendingExternalLink || disposed || mode !== 'read') return;
     beginPageChoice();
-    pendingExternalLink = { url, invoker, generation: viewGeneration };
+    pendingExternalLink = { url, invoker, generation: viewGeneration, awaitingPress: fromTap };
     externalAddress.textContent = url;
     externalDialog.showModal();
     cancelExternal.focus({ preventScroll: true });
@@ -81,9 +103,15 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     event.preventDefault();
     closeExternalLink();
   });
-  listen(openExternal, 'click', () => {
+  const confirmPress = () => {
+    if (pendingExternalLink) pendingExternalLink.awaitingPress = false;
+  };
+  listen(openExternal, 'pointerdown', confirmPress);
+  listen(openExternal, 'touchstart', confirmPress);
+  listen(openExternal, 'click', event => {
     const pending = pendingExternalLink;
-    if (!pending || !externalDialog.open) return;
+    // A click synthesized from the tap that opened the modal cannot confirm it.
+    if (!pending || !externalDialog.open || (pending.awaitingPress && (event.detail !== 0 || event.pointerType))) return;
     closeExternalLink();
     if (!disposed && mode === 'read' && pending.generation === viewGeneration && pending.invoker.isConnected) {
       win.open(pending.url, '_blank', 'noopener,noreferrer');
@@ -92,16 +120,21 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
 
   async function prepare(bytes, view, existing = null) {
     let task, pdf, stage;
+    let phase = 'Open PDF';
     try {
       if (existing) pdf = existing.doc;
       else {
+        startup('Opening PDF…');
         // Keep our own whole-file snapshot: PDF.js may transfer its input buffer
         // to a worker. Never use a URL/range reader tied to the changing disk file.
         task = pdfjsLib.getDocument({ data: bytes.slice(), stopAtErrors: true });
         pdf = await task.promise;
       }
       const num = Math.min(Math.max(1, view.page), pdf.numPages);
+      phase = `Read PDF page ${num}`;
       const pdfPage = await pdf.getPage(num);
+      phase = `Render PDF page ${num}`;
+      startup(`Rendering page ${num} of ${pdf.numPages}…`);
       if (view.linkDestination && !view.linkDestination.current()) throw Error('Superseded PDF reference');
       const viewport = pdfPage.getViewport({ scale: view.scale });
       const { width, height } = viewport;
@@ -114,6 +147,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       const release = () => { stage.width = stage.height = 0; };
       stage.width = Math.max(1, Math.floor(width * rasterScale));
       stage.height = Math.max(1, Math.floor(height * rasterScale));
+      log(`Page raster: ${stage.width} × ${stage.height} pixels at ${Math.round(view.scale * 100)}% zoom`);
       const context = stage.getContext('2d');
       if (!context) throw Error('Could not allocate the page canvas');
       await pdfPage.render({ canvasContext: context, viewport,
@@ -123,7 +157,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     } catch (error) {
       if (stage) stage.width = stage.height = 0;
       if (task) { try { await task.destroy(); } catch {} }
-      throw error;
+      throw new Error(`${phase}: ${error.message}`, { cause: error });
     }
   }
 
@@ -218,6 +252,8 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     closeExternalLink();
     syncZoom();
     el('pageIndicator').textContent = `Page ${page} / ${candidate.doc.numPages}`;
+    startupStatus.textContent = '';
+    log(`Displayed page ${page} of ${candidate.doc.numPages}`);
     pageNumber.disabled = goPage.disabled = false;
     if (!pageDraft || doc.activeElement !== pageNumber) syncPageNumber();
     pageTotal.textContent = `/ ${candidate.doc.numPages}`;
@@ -265,9 +301,10 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       return guard() ? navigateWithHistory({ page }, { guard, reportError }) : Promise.resolve(false);
     } });
 
-  async function metadata() {
+  async function metadata(optional = false) {
     const response = await fetcher('/api/source', { cache: 'no-store' });
-    if (!response.ok) throw Error('Server source information is unavailable');
+    if (optional && response.status === 404) return { available: false };
+    if (!response.ok) throw Error(`Server source request returned HTTP ${response.status}`);
     return response.json();
   }
   const poll = new AutoRefresh(controller, metadata, report, () => win.performance.now());
@@ -349,8 +386,8 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   listen(wrapper, 'click', async event => {
     const started = event.detail === 0 ? null : pointerView;
     if (event.detail !== 0) pointerView = null;
-    if (suppressPinchClick && event.detail !== 0) {
-      suppressPinchClick = false;
+    if (suppressTouchClick && event.detail !== 0) {
+      suppressTouchClick = false;
       surface.cancelLinkGesture();
       event.preventDefault();
       return;
@@ -588,32 +625,37 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     if (['+', '=', '-'].includes(event.key)) { event.preventDefault(); return zoom(event.key === '-' ? -1 : 1); }
   });
 
-  let touchGesture, suppressPinchClick = false;
+  let touchGesture, suppressTouchClick = false;
   const distance = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
   const scaledZoom = (scale, ratio) => Math.max(.1, Math.min(12, scale * ratio));
   const touchIsCurrent = gesture => !disposed && gesture?.mode === mode && gesture.generation === viewGeneration;
+  const linkTouch = (event, contact) => ({
+    button: 0, pointerId: contact.identifier, timeStamp: event.timeStamp,
+    altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey,
+  });
+  const readTouch = event => event.pointerType === 'touch' && touchGesture?.mode === 'read';
   listen(wrapper, 'pointerdown', event => {
     if (event.pointerType === 'touch' && event.isPrimary === false) return;
-    suppressPinchClick = false;
+    suppressTouchClick = false;
     pointerView = { mode, generation: viewGeneration };
-    if (mode === 'read') surface.beginLinkGesture(event, eventPoint(event));
+    if (mode === 'read' && !readTouch(event)) surface.beginLinkGesture(event, eventPoint(event));
   });
   listen(wrapper, 'pointermove', event => {
     if (mode !== 'read') return;
     hoverPoint = event.pointerType !== 'touch' && !event.buttons ?
       { clientX: event.clientX, clientY: event.clientY } : null;
     updateLinkHover();
-    surface.moveLinkGesture(event, eventPoint(event));
+    if (!readTouch(event)) surface.moveLinkGesture(event, eventPoint(event));
   });
   listen(wrapper, 'pointerup', event => {
-    if (mode === 'read') surface.endLinkGesture(event, eventPoint(event));
+    if (mode === 'read' && !readTouch(event)) return surface.endLinkGesture(event, eventPoint(event));
   });
   listen(wrapper, 'pointercancel', () => {
     surface.cancelLinkGesture();
     clearLinkHover();
   });
-  listen(wrapper, 'pointerleave', () => {
-    surface.leaveLinkGesture();
+  listen(wrapper, 'pointerleave', event => {
+    if (!readTouch(event)) surface.leaveLinkGesture();
     clearLinkHover();
   });
   listen(wrapper, 'contextmenu', surface.cancelLinkGesture);
@@ -628,13 +670,17 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       // before its final touchend could reach the document.
       touchGesture = coordinatePinch = null;
       if (controller.active && allOnPage) {
-        suppressPinchClick = false;
+        suppressTouchClick = false;
         touchGesture = { mode, generation: viewGeneration, first: touches[0] };
+        if (mode === 'read' && touches.length === 1) {
+          const first = touches[0];
+          surface.beginLinkGesture(linkTouch(event, first), eventPoint(first));
+        }
       }
     }
     if (touches.length < 2) return;
     if (touchGesture || pageTouches.length) {
-      suppressPinchClick = true;
+      suppressTouchClick = true;
       surface.cancelLinkGesture();
     }
     const gesture = touchGesture;
@@ -652,7 +698,13 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   }, { passive: false, capture: true });
   listen(wrapper, 'touchmove', event => {
     const gesture = touchGesture;
-    if (gesture?.secondId === undefined || !touchIsCurrent(gesture) || event.touches.length !== 2) return;
+    if (!touchIsCurrent(gesture)) return;
+    if (mode === 'read' && gesture.secondId === undefined && event.touches.length === 1) {
+      const first = event.touches[0];
+      surface.moveLinkGesture(linkTouch(event, first), eventPoint(first));
+      return;
+    }
+    if (gesture.secondId === undefined || event.touches.length !== 2) return;
     const touches = Array.from(event.touches);
     if (!touches.some(contact => contact.identifier === gesture.first.identifier) ||
         !touches.some(contact => contact.identifier === gesture.secondId)) return;
@@ -680,9 +732,15 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       if (mode === 'read' && gesture.scale !== scale) {
         return controller.navigate({ scale: gesture.scale }, { guard: () => touchIsCurrent(gesture) });
       }
-    } else if (mode === 'coordinates') {
+    } else {
       const released = Array.from(event.changedTouches).find(contact => contact.identifier === gesture.first.identifier);
       if (!released) return;
+      if (mode === 'read') {
+        return surface.endLinkGesture(linkTouch(event, released), eventPoint(released), () => {
+          event.preventDefault();
+          suppressTouchClick = true;
+        });
+      }
       const delta = released.clientX - gesture.first.clientX;
       if (Math.abs(delta) > 50) return turnPage(delta > 0 ? -1 : 1);
     }
@@ -695,9 +753,19 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   // Ordinary static hosting has no /api/source; discovery failure is harmless.
   const initialIntent = selectionIntent;
   const ready = (async () => {
+    startup('Checking for a PDF on the server…');
     let status;
-    try { status = await metadata(); } catch { return; }
-    if (!status.available || selectionIntent !== initialIntent || disposed) return;
+    try { status = await metadata(true); }
+    catch (error) {
+      if (selectionIntent === initialIntent && !disposed) startup(`Could not check the server PDF: ${error.message}`);
+      return;
+    }
+    if (selectionIntent !== initialIntent || disposed) return;
+    if (!status.available) {
+      startup('Choose or drop a PDF to get started.');
+      return;
+    }
+    startup('Reading the PDF from the server…');
     const source = serverSource(fetcher);
     const startupCurrent = () => selectionIntent === initialIntent && !disposed && controller.source === source;
     initialServerOpen = true;
@@ -737,6 +805,6 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   import('./pdfjs/pdf.mjs').then(pdfjsLib => createViewer({ pdfjsLib })).catch(error => {
-    document.getElementById('reloadStatus').textContent = `Viewer could not start: ${error.message}`;
+    document.getElementById('startupStatus').textContent = `PDF.js could not start: ${error.message}`;
   });
 }

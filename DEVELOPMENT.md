@@ -37,7 +37,8 @@ client is installed only on the runner. The browser check uses a synthetic PDF
 and loopback servers for fixed-source and file-input loads, native mouse and
 keyboard selection and copying, internal destinations, confirmation and tab
 isolation, and corrupt-reload recovery. The jobs log browser versions and retain
-fixture screenshots on failure. Physical touch input, the OS file chooser,
+fixture screenshots on failure. Chrome also exercises a WebDriver touch tap. Physical touch input, the OS file
+chooser,
 native Windows sharing and Cygwin remain device or platform checks.
 
 ## Invariants and failure handling
@@ -55,7 +56,9 @@ Read mode extracts text and annotations independently. A failed layer leaves the
 canvas and the other layer usable. A failed reload retains both layers and any
 open external-link prompt. A successful view commit, mode change or disposal
 retires the old layer, focus targets and confirmation. Pointer and keyboard
-activation share the same dispatcher. Only explicit confirmation opens the
+activation share the same dispatcher. A short Read-mode touch uses touchend
+without waiting for a synthesized click. Long presses, drags and pinches retain
+their existing behavior. Only explicit confirmation opens the
 canonical HTTP(S) URL. The modal exposes the address as text and opens the new
 tab synchronously with opener and referrer isolation.
 
