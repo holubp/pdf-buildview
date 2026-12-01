@@ -2,8 +2,10 @@
 
 ## Project and layout
 
-This is a browser PDF viewer that reports page coordinates in cm, mm, or inches
-for positioning elements on a page. There is no package manager or build step.
+This general-purpose browser PDF viewer was developed with (La)TeX and TikZ
+workflows in mind. It supports reading, navigation, and copying page coordinates
+in cm, mm, or inches for positioning elements on a page. There is no package
+manager or build step.
 An optional Python standard-library server enables fresh reads of a fixed PDF;
 Python and Node test suites cover server, source handling, and browser UI logic.
 

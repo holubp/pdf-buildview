@@ -1,7 +1,9 @@
 # Development
 
-The viewer uses browser ES modules and vendored PDF.js without a build step or
-package installation. `run.sh` selects Python 3 and starts a localhost-only
+This general-purpose browser PDF viewer was developed with (La)TeX and TikZ
+workflows in mind, including in-place PDF reload and page-coordinate
+measurement. It uses browser ES modules and vendored PDF.js without a build
+step or package installation. `run.sh` selects Python 3 and starts a localhost-only
 standard-library server. Ordinary static hosting remains supported without the
 optional server PDF source.
 

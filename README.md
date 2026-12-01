@@ -1,8 +1,13 @@
-# PDF.js Cursor Coordinates Viewer
+# pdfjs-coordinates
 
-A static PDF.js viewer for reading page coordinates and positioning elements
-such as LaTeX TikZ nodes. Coordinates start at the displayed page's **top left**,
-with X increasing rightward and Y downward.
+A general-purpose, browser-based PDF viewer powered by PDF.js. Read and select
+text, navigate with thumbnails and bookmarks, and follow links within a PDF
+or open web links after reviewing their addresses.
+
+The viewer was developed with (La)TeX and TikZ workflows in mind. Reload a
+PDF after recompiling, keep your page, zoom, and scroll position, and use
+Coordinates mode to copy measurements in cm, mm, or inches for placing TikZ
+elements. The local server can refresh the PDF automatically as it changes.
 
 ## Start the viewer
 
@@ -188,7 +193,12 @@ canvas sample and browser version. On Windows, mention whether you used Cygwin
 or native Windows Python. For a missed tap, switch to Read mode and report the
 touch and link-hit lines after tapping the link.
 
-## TikZ example
+## Positioning TikZ elements on a page
+
+In Coordinates mode, the origin is the displayed page's top left. X increases
+to the right and Y increases downward. The TikZ overlay below uses the same
+origin and directions so you can paste a copied coordinate into the node
+position.
 
 ```latex
 \begin{tikzpicture}[remember picture,overlay,
