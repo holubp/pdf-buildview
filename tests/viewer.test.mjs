@@ -9,6 +9,10 @@ if (readyAPI) ({ createViewer } = await import('../viewer.mjs'));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const bytes = (body = 'good') => new TextEncoder().encode(`%PDF-1.7\n${body}\n%%EOF\n`);
 const file = (body = 'good') => ({ name: 'test.pdf', type: 'application/pdf', arrayBuffer: async () => bytes(body).buffer });
+const touch = (identifier, target, clientX, clientY = 40) => ({ identifier, target, clientX, clientY });
+const sendTouch = (target, type, touches, changedTouches) => target.emit(type, {
+  touches, changedTouches, targetTouches: touches.filter(contact => contact.target === target),
+});
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((r, j) => { resolve = r; reject = j; });
@@ -67,7 +71,7 @@ class Element {
   }
   get isVisible() {
     return this.isConnected && !this.hidden && (this.tagName !== 'DIALOG' || this.open) &&
-      (this.parentElement?.isVisible ?? true);
+      (this.parentElement === this.ownerDocument || (this.parentElement?.isVisible ?? true));
   }
   get hidden() { return this._hidden; }
   set hidden(value) {
@@ -148,6 +152,7 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
   nodes.autoCopy.checked = true; nodes.retainViewport.checked = true;
   const doc = new Element();
   doc.body = new Element('', 'BODY');
+  doc.append(doc.body);
   doc.documentElement = { scrollWidth: innerWidth, scrollHeight: 1600 };
   Object.assign(nodes.canvasContainer, { clientWidth: innerWidth, clientHeight: 900,
     scrollWidth: innerWidth, scrollHeight: 900 });
@@ -476,20 +481,94 @@ test('in-flight coordinate copy feedback cannot cover text after entering Read',
   h.app.dispose();
 });
 
+for (const mode of ['coordinates', 'read']) {
+  for (const reason of ['opening the first page', 'replacing the page', 'changing mode', 'starting outside the page']) {
+    test(`touch ownership in ${mode} rejects a continued gesture after ${reason}`, async () => {
+      const h = setup(); await h.app.ready;
+      if (reason !== 'opening the first page') await h.choose();
+      await h.setMode(reason === 'changing mode' ? (mode === 'read' ? 'coordinates' : 'read') : mode);
+      const canvas = h.nodes.pdfCanvas;
+      const outside = reason === 'starting outside the page';
+      const firstTarget = outside ? h.nodes.modeSelect : canvas;
+      const first = touch(7, firstTarget, 10);
+      await sendTouch(firstTarget, 'touchstart', [first], [first]);
+
+      if (reason === 'opening the first page') await h.choose();
+      if (reason === 'replacing the page') await h.key('n');
+      if (reason === 'changing mode') await h.setMode(mode);
+      await flush();
+      const secondTarget = mode === 'read' ? h.nodes.pageSurface.firstChild.firstChild : canvas;
+      const second = touch(19, secondTarget, 60);
+      await sendTouch(secondTarget, 'touchstart', [first, second], [second]);
+      const moved = { ...second, clientX: 110 };
+      const blocked = await sendTouch(secondTarget, 'touchmove', [moved, first], [moved]);
+      await sendTouch(firstTarget, 'touchend', [moved], [first]);
+
+      // A third identifier cannot take over while the second contact is still held.
+      const third = touch(31, canvas, 60);
+      await sendTouch(canvas, 'touchstart', [moved, third], [third]);
+      const movedThird = { ...third, clientX: 10 };
+      await sendTouch(canvas, 'touchmove', [moved, movedThird], [movedThird]);
+      await sendTouch(canvas, 'touchend', [moved], [movedThird]);
+      await sendTouch(secondTarget, 'touchend', [], [moved]);
+      assert.equal(h.app.controller.active.scale, 1.5);
+      assert.equal(blocked.defaultPrevented, false);
+
+      // Each target sees only its own targetTouches. The global list may reorder.
+      const freshFirst = touch(41, canvas, 10);
+      const freshSecond = touch(52, secondTarget, 60);
+      await sendTouch(canvas, 'touchstart', [freshFirst], [freshFirst]);
+      const start = await sendTouch(secondTarget, 'touchstart', [freshSecond, freshFirst], [freshSecond]);
+      const spread = { ...freshSecond, clientX: 110 };
+      const move = await sendTouch(secondTarget, 'touchmove', [freshFirst, spread], [spread]);
+      assert.equal(start.defaultPrevented, true);
+      assert.equal(move.defaultPrevented, true);
+      assert.equal(h.app.controller.active.scale, mode === 'read' ? 1.5 : 3);
+      await sendTouch(canvas, 'touchend', [spread], [freshFirst]);
+      await sendTouch(secondTarget, 'touchend', [], [spread]);
+      assert.equal(h.app.controller.active.scale, 3);
+      h.app.dispose();
+    });
+  }
+}
+
+test('Coordinates swipes only when the page contact remains the sole active finger', async () => {
+  const h = setup(); await h.app.ready; await h.choose();
+  const canvas = h.nodes.pdfCanvas;
+  const outside = h.nodes.modeSelect;
+  const first = touch(7, canvas, 140);
+  const second = touch(19, outside, 150);
+  const swiped = { ...first, clientX: 40 };
+
+  await sendTouch(canvas, 'touchstart', [first], [first]);
+  await sendTouch(outside, 'touchstart', [first, second], [second]);
+  await sendTouch(outside, 'touchend', [first], [second]);
+  await sendTouch(canvas, 'touchend', [], [swiped]);
+  assert.equal(h.app.controller.active.page, 1);
+
+  await sendTouch(canvas, 'touchstart', [first], [first]);
+  await sendTouch(canvas, 'touchend', [], [swiped]);
+  assert.equal(h.app.controller.active.page, 2);
+  h.app.dispose();
+});
+
 test('Read leaves a one-finger pan native and preserves two-finger viewer zoom', async () => {
   const h = setup(); await h.app.ready; await h.choose(); await h.setMode('read'); await flush();
   const text = h.nodes.pageSurface.firstChild.firstChild;
-  const finger = clientX => ({ clientX, clientY: 40 });
-  assert.equal((await text.emit('touchstart', { touches: [finger(25)] })).defaultPrevented, false);
-  assert.equal((await text.emit('touchmove', { touches: [finger(140)] })).defaultPrevented, false);
-  assert.equal((await text.emit('touchend', { touches: [], changedTouches: [finger(140)] })).defaultPrevented, false);
+  const first = touch(7, text, 25);
+  const panned = { ...first, clientX: 140 };
+  assert.equal((await sendTouch(text, 'touchstart', [first], [first])).defaultPrevented, false);
+  assert.equal((await sendTouch(text, 'touchmove', [panned], [panned])).defaultPrevented, false);
+  assert.equal((await sendTouch(text, 'touchend', [], [panned])).defaultPrevented, false);
   assert.equal(h.nodes.pageIndicator.textContent, 'Page 1 / 4');
-  await text.emit('touchstart', { touches: [finger(10), finger(60)] });
-  const pinch = await text.emit('touchmove', { touches: [finger(10), finger(110)] });
+  const pair = [touch(19, text, 10), touch(31, text, 60)];
+  await sendTouch(text, 'touchstart', pair, pair);
+  const moved = { ...pair[1], clientX: 110 };
+  const pinch = await sendTouch(text, 'touchmove', [pair[0], moved], [moved]);
   assert.equal(pinch.defaultPrevented, true);
   assert.equal(h.nodes.zoomSelect.value, '1.5', 'keep the gesture target connected until release');
-  await text.emit('touchend', { touches: [finger(110)], changedTouches: [finger(10)] });
-  await text.emit('touchend', { touches: [], changedTouches: [finger(110)] });
+  await sendTouch(text, 'touchend', [moved], [pair[0]]);
+  await sendTouch(text, 'touchend', [], [moved]);
   assert.equal(h.nodes.zoomSelect.value, '3.0');
   assert.equal((await h.nodes.canvasWrapper.emit('click', { clientX: 120, clientY: 238 })).defaultPrevented, true);
   assert.deepEqual(h.copied, []);
@@ -499,9 +578,12 @@ test('Read leaves a one-finger pan native and preserves two-finger viewer zoom',
 test('a Coordinates pinch can update its own view but cannot zoom a different committed page', async () => {
   const h = setup(); await h.app.ready; await h.choose();
   const canvas = h.nodes.pdfCanvas;
-  const touches = end => [{ clientX: 10, clientY: 40 }, { clientX: end, clientY: 40 }];
-  const move = end => canvas.emit('touchmove', { touches: touches(end) });
-  await canvas.emit('touchstart', { touches: touches(60) });
+  const pair = [touch(7, canvas, 10), touch(19, canvas, 60)];
+  const move = end => {
+    const moved = { ...pair[1], clientX: end };
+    return sendTouch(canvas, 'touchmove', [pair[0], moved], [moved]);
+  };
+  await sendTouch(canvas, 'touchstart', pair, pair);
   await move(110);
   assert.equal(h.renders.at(-1).viewport.scale, 3);
   await move(210);
@@ -511,8 +593,8 @@ test('a Coordinates pinch can update its own view but cannot zoom a different co
   await move(310);
   assert.equal(h.renders.length, renders, 'the old gesture cannot zoom the replacement');
   assert.equal(h.renders.at(-1).viewport.scale, 6);
-  await canvas.emit('touchend', { touches: [] });
-  await canvas.emit('touchstart', { touches: touches(60) });
+  await sendTouch(canvas, 'touchend', [], [pair[0], { ...pair[1], clientX: 310 }]);
+  await sendTouch(canvas, 'touchstart', pair, pair);
   await move(110);
   assert.equal(h.renders.at(-1).viewport.scale, 12, 'the replacement accepts a fresh pinch');
   h.app.dispose();
@@ -521,9 +603,10 @@ test('a Coordinates pinch can update its own view but cannot zoom a different co
 test('queued Coordinates pinch work cannot run after a preceding page turn', async () => {
   const h = setup(); await h.app.ready; await h.choose();
   const canvas = h.nodes.pdfCanvas;
-  const touches = end => [{ clientX: 10, clientY: 40 }, { clientX: end, clientY: 40 }];
-  await canvas.emit('touchstart', { touches: touches(60) });
-  await Promise.all([h.key('n'), canvas.emit('touchmove', { touches: touches(110) })]);
+  const pair = [touch(7, canvas, 10), touch(19, canvas, 60)];
+  await sendTouch(canvas, 'touchstart', pair, pair);
+  const moved = { ...pair[1], clientX: 110 };
+  await Promise.all([h.key('n'), sendTouch(canvas, 'touchmove', [pair[0], moved], [moved])]);
   assert.equal(h.nodes.pageIndicator.textContent, 'Page 2 / 4');
   assert.equal(h.renders.at(-1).viewport.scale, 1.5);
   h.app.dispose();
@@ -821,7 +904,7 @@ test('page shortcuts consume defaults across nontext controls and keep focus and
       assert.equal(event.defaultPrevented, true, `${key} at ${target.id || target.tagName}`);
       await finished;
       assert.equal(h.nodes.pageIndicator.textContent, `Page ${page} / 4`);
-      assert.equal(h.doc.activeElement, target);
+      assert.ok(h.doc.activeElement === target, `Focus changed at ${target.id || target.tagName}`);
       assert.equal(zoomSelect.value, '2.0');
       assert.equal(unitSelect.value, 'mm');
       assert.deepEqual([autoRefresh.checked, autoCopy.checked, retainViewport.checked], [true, true, true]);
@@ -1749,8 +1832,9 @@ test('page selection, touch cancellation, and long presses suppress only their o
   await text.emit('pointerup', { ...point, timeStamp: 820 });
   await text.emit('click', { ...point, timeStamp: 821 });
   await text.emit('pointerdown', { ...point, timeStamp: 900 });
-  await text.emit('touchstart', { touches: [{ clientX: 30, clientY: 20 }, { clientX: 70, clientY: 20 }] });
-  await text.emit('touchend', { touches: [], changedTouches: [] });
+  const pair = [touch(7, text, 30, 20), touch(19, text, 70, 20)];
+  await sendTouch(text, 'touchstart', pair, pair);
+  await sendTouch(text, 'touchend', [], pair);
   await text.emit('pointerup', { ...point, timeStamp: 920 });
   await text.emit('click', { ...point, timeStamp: 921 });
   assert.equal(h.app.controller.active.page, 1);

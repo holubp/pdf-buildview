@@ -435,17 +435,15 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     if (['+', '=', '-'].includes(event.key)) { event.preventDefault(); return zoom(event.key === '-' ? -1 : 1); }
   });
 
-  let touchX = null, touchDistance = null, pinching = false, touchMode, touchView, pinchScale;
-  let suppressPinchClick = false;
+  let touchGesture, suppressPinchClick = false;
   const distance = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
   const scaledZoom = (scale, ratio) => Math.max(.1, Math.min(12, scale * ratio));
-  const resetTouch = () => { touchX = touchDistance = null; pinching = false; };
+  const touchIsCurrent = gesture => !disposed && gesture?.mode === mode && gesture.generation === viewGeneration;
   listen(wrapper, 'pointerdown', event => {
-    if (!pinching) {
-      suppressPinchClick = false;
-      pointerView = { mode, generation: viewGeneration };
-      if (mode === 'read') surface.beginLinkGesture(event, eventPoint(event));
-    }
+    if (event.pointerType === 'touch' && event.isPrimary === false) return;
+    suppressPinchClick = false;
+    pointerView = { mode, generation: viewGeneration };
+    if (mode === 'read') surface.beginLinkGesture(event, eventPoint(event));
   });
   listen(wrapper, 'pointermove', event => {
     if (mode === 'read') surface.moveLinkGesture(event, eventPoint(event));
@@ -457,69 +455,79 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   listen(wrapper, 'pointerleave', surface.leaveLinkGesture);
   listen(wrapper, 'contextmenu', surface.cancelLinkGesture);
   listen(wrapper, 'dragstart', surface.cancelLinkGesture);
-  listen(wrapper, 'touchstart', event => {
-    if (event.touches.length === 1) {
-      resetTouch();
-      coordinatePinch = null;
-      suppressPinchClick = false;
-      touchMode = mode;
-      touchView = viewGeneration;
-      if (mode === 'coordinates') touchX = event.touches[0].clientX;
-    } else if (event.touches.length === 2 && controller.active) {
-      touchMode = mode;
-      touchView = viewGeneration;
-      touchDistance = distance(event.touches);
-      pinchScale = scale;
-      coordinatePinch = mode === 'coordinates' ? { generation: viewGeneration } : null;
-      pinching = suppressPinchClick = true;
-      surface.cancelLinkGesture();
-      touchX = null;
-      event.preventDefault();
+  // Document listeners see contacts that started outside the page too.
+  listen(doc, 'touchstart', event => {
+    const touches = Array.from(event.touches);
+    const pageTouches = touches.filter(contact => wrapper.contains(contact.target));
+    const allOnPage = pageTouches.length === touches.length;
+    if (event.changedTouches.length === touches.length) {
+      // Every contact in this event is new, even if an old target was removed
+      // before its final touchend could reach the document.
+      touchGesture = coordinatePinch = null;
+      if (controller.active && allOnPage) {
+        suppressPinchClick = false;
+        touchGesture = { mode, generation: viewGeneration, first: touches[0] };
+      }
     }
-  }, { passive: false });
-  listen(wrapper, 'touchmove', event => {
-    if (!pinching || !controller.active || event.touches.length !== 2 || touchMode !== mode) return;
-    const gesture = coordinatePinch;
-    const stillCurrent = () => !disposed && coordinatePinch === gesture &&
-      (gesture?.generation ?? touchView) === viewGeneration;
-    if (!stillCurrent()) return;
+    if (touches.length < 2) return;
+    if (touchGesture || pageTouches.length) {
+      suppressPinchClick = true;
+      surface.cancelLinkGesture();
+    }
+    const gesture = touchGesture;
+    if (!touchIsCurrent(gesture) || !allOnPage || touches.length !== 2 ||
+        gesture.secondId !== undefined ||
+        !touches.some(contact => contact.identifier === gesture.first.identifier)) {
+      touchGesture = coordinatePinch = null;
+      return;
+    }
+    gesture.secondId = touches.find(contact => contact.identifier !== gesture.first.identifier).identifier;
+    gesture.distance = distance(touches);
+    gesture.scale = scale;
+    if (mode === 'coordinates') coordinatePinch = gesture;
     event.preventDefault();
-    const next = distance(event.touches);
-    if (!next || !touchDistance) { touchDistance = next; return; }
-    const ratio = next / touchDistance;
+  }, { passive: false, capture: true });
+  listen(wrapper, 'touchmove', event => {
+    const gesture = touchGesture;
+    if (gesture?.secondId === undefined || !touchIsCurrent(gesture) || event.touches.length !== 2) return;
+    const touches = Array.from(event.touches);
+    if (!touches.some(contact => contact.identifier === gesture.first.identifier) ||
+        !touches.some(contact => contact.identifier === gesture.secondId)) return;
+    event.preventDefault();
+    const next = distance(touches);
+    if (!next || !gesture.distance) { gesture.distance = next; return; }
+    const ratio = next / gesture.distance;
     if (ratio <= 1.1 && ratio >= .9) return;
-    touchDistance = next;
-    if (gesture) {
+    gesture.distance = next;
+    if (mode === 'coordinates') {
       // A queued zoom can advance its own gesture only after a successful commit.
       return controller.navigate(view => ({ scale: scaledZoom(view.scale, ratio), coordinatePinch: gesture }),
-        { guard: stillCurrent });
+        { guard: () => coordinatePinch === gesture && touchIsCurrent(gesture) });
     }
     // A touch keeps its initial text span as its event target. Commit after both
     // fingers lift so replacing that span cannot interrupt the pinch.
-    pinchScale = scaledZoom(pinchScale, ratio);
+    gesture.scale = scaledZoom(gesture.scale, ratio);
   }, { passive: false });
-  listen(wrapper, 'touchend', event => {
-    let result;
-    if (pinching) {
-      event.preventDefault();
-      if (!event.touches.length && mode === 'read' && touchMode === mode &&
-          touchView === viewGeneration && pinchScale !== scale) {
-        const generation = viewGeneration;
-        result = controller.navigate({ scale: pinchScale }, { guard: () => viewGeneration === generation });
+  listen(doc, 'touchend', event => {
+    const gesture = touchGesture;
+    if (!event.touches.length) touchGesture = null;
+    if (gesture?.secondId !== undefined) event.preventDefault();
+    if (event.touches.length || !touchIsCurrent(gesture)) return;
+    if (gesture.secondId !== undefined) {
+      if (mode === 'read' && gesture.scale !== scale) {
+        return controller.navigate({ scale: gesture.scale }, { guard: () => touchIsCurrent(gesture) });
       }
-    } else if (controller.active && mode === 'coordinates' && touchMode === mode && touchView === viewGeneration &&
-               touchX !== null && event.changedTouches.length === 1) {
-      const delta = event.changedTouches[0].clientX - touchX;
-      if (Math.abs(delta) > 50) result = turnPage(delta > 0 ? -1 : 1);
+    } else if (mode === 'coordinates') {
+      const released = Array.from(event.changedTouches).find(contact => contact.identifier === gesture.first.identifier);
+      if (!released) return;
+      const delta = released.clientX - gesture.first.clientX;
+      if (Math.abs(delta) > 50) return turnPage(delta > 0 ? -1 : 1);
     }
-    if (!event.touches.length) resetTouch();
-    return result;
-  }, { passive: false });
-  listen(wrapper, 'touchcancel', () => {
+  }, { passive: false, capture: true });
+  listen(doc, 'touchcancel', () => {
     surface.cancelLinkGesture();
-    coordinatePinch = null;
-    resetTouch();
-  });
+    touchGesture = coordinatePinch = null;
+  }, { capture: true });
 
   // Ordinary static hosting has no /api/source; discovery failure is harmless.
   const initialIntent = selectionIntent;
