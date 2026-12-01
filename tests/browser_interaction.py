@@ -15,6 +15,7 @@ if __name__ != "__main__" or os.environ.get("GITHUB_ACTIONS") != "true" or os.en
     raise SystemExit("Run this browser check on GitHub Actions.")
 
 from selenium import webdriver
+from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver import ActionChains, Keys
 from selenium.webdriver.chrome.service import Service as ChromeService
 from selenium.webdriver.firefox.service import Service as FirefoxService
@@ -96,6 +97,37 @@ def centimeters(point, scale):
     return ",".join(f"{coordinate * 2.54 / (72 * scale):.2f}cm" for coordinate in point)
 
 
+def copy_pdf_text(browser, first="First line of text."):
+    """Drag across known fixture text and compare native paste with the PDF."""
+    # Read viewport positions from the actual laid-out glyphs; let the browser
+    # create the selection using trusted mouse input beginning over a PDF link.
+    points = browser.execute_script("""
+        const spans = [...document.querySelectorAll('.textLayer span')];
+        function edge(span, right) {
+          const box = span.getBoundingClientRect();
+          return [Math.round(right ? box.right - 1 : box.left + 2), Math.round((box.top + box.bottom)/2)];
+        }
+        return [edge(spans[0], false), edge(spans[1], false), edge(spans[1], true)];
+    """)
+    hits = browser.execute_script(
+        "return arguments[0].map(([x,y]) => document.elementFromPoint(x,y)?.textContent)", points
+    )
+    assert hits == [first, "Second line of text.", "Second line of text."], (points, hits)
+    drag = ActionChains(browser)
+    drag.w3c_actions.pointer_action.move_to_location(*points[0])
+    drag.click_and_hold()
+    drag.w3c_actions.pointer_action.move_to_location(*points[1])
+    drag.w3c_actions.pointer_action.move_to_location(*points[2])
+    drag.release().perform()
+    selection = browser.execute_script("return getSelection().toString()")
+    assert first in selection and "Second line of text." in selection, repr(selection)
+    ActionChains(browser).key_down(Keys.CONTROL).send_keys("c").key_up(Keys.CONTROL).perform()
+    pasted = paste(browser).replace("\r\n", "\n")
+    assert pasted.strip() == first + "\nSecond line of text.", repr(pasted)
+
+    browser.execute_script("getSelection().removeAllRanges()")
+
+
 def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     wait = WebDriverWait(browser, 12, poll_frequency=0.1)
     browser.set_window_size(1040, 850)
@@ -127,32 +159,13 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     mode.select_by_value("read")
     wait.until(lambda _: len(browser.find_elements(By.CSS_SELECTOR, ".textLayer span")) >= 2)
 
-    # Read viewport positions from the actual laid-out glyphs; let the browser
-    # create the selection using trusted mouse input beginning over a PDF link.
-    points = browser.execute_script("""
-        const spans = [...document.querySelectorAll('.textLayer span')];
-        function edge(span, right) {
-          const box = span.getBoundingClientRect();
-          return [Math.round(right ? box.right - 1 : box.left + 2), Math.round((box.top + box.bottom)/2)];
-        }
-        return [edge(spans[0], false), edge(spans[1], false), edge(spans[1], true)];
-    """)
-    hits = browser.execute_script("return arguments[0].map(([x,y]) => document.elementFromPoint(x,y)?.textContent)", points)
-    assert hits == ["First line of text.", "Second line of text.", "Second line of text."], (points, hits)
-    drag = ActionChains(browser)
-    drag.w3c_actions.pointer_action.move_to_location(*points[0])
-    drag.click_and_hold()
-    drag.w3c_actions.pointer_action.move_to_location(*points[1])
-    drag.w3c_actions.pointer_action.move_to_location(*points[2])
-    drag.release().perform()
-    selection = browser.execute_script("return getSelection().toString()")
-    assert "First line of text." in selection and "Second line of text." in selection, repr(selection)
-    ActionChains(browser).key_down(Keys.CONTROL).send_keys("c").key_up(Keys.CONTROL).perform()
-    pasted = paste(browser).replace("\r\n", "\n")
-    assert pasted.strip() == "First line of text.\nSecond line of text.", repr(pasted)
+    copy_pdf_text(browser)
     assert node("pageIndicator").text == "Page 1 / 2"
-
-    browser.execute_script("getSelection().removeAllRanges()")
+    assert wait.until(lambda _: len(browser.find_elements(By.CSS_SELECTOR, ".pageLink")) == 6)
+    first_link = browser.find_element(By.CSS_SELECTOR, '.pageLink[aria-label="PDF reference 1"]')
+    click_page(browser, node("pdfCanvas"), 45, 75)
+    assert browser.execute_script("return arguments[0].isConnected", first_link)
+    assert node("pageIndicator").text == "Page 1 / 2"
 
     # Keyboard link activation should reach the real modal and keep the PDF tab.
     print("Checking keyboard and external confirmation", flush=True)
@@ -172,6 +185,10 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     wait.until(lambda _: node("externalLinkDialog").get_attribute("open"))
     assert node("externalLinkUrl").text == external_url
     assert browser.switch_to.active_element == node("externalLinkCancel")
+    ActionChains(browser).send_keys("n").perform()
+    ActionChains(browser).send_keys(Keys.END).perform()
+    assert node("pageIndicator").text == "Page 1 / 2"
+    assert node("externalLinkDialog").get_attribute("open")
     assert browser.window_handles == [original] and len(requests) == initial_requests
     node("externalLinkCancel").send_keys(Keys.ESCAPE)
     wait.until(lambda _: not node("externalLinkDialog").get_attribute("open"))
@@ -209,6 +226,9 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     browser.find_element(By.CSS_SELECTOR, '.pageLink[aria-label="PDF reference 2"]').send_keys(Keys.ENTER)
     wait.until(lambda _: node("pageIndicator").text == "Page 2 / 2")
     assert Select(node("zoomSelect")).first_selected_option.get_attribute("value") == "2.0"
+    assert node("pdfCanvas").size["width"] == 604
+    # The named destination's PDF y=260 projects to x=(260-50)*2 on the 90° page.
+    assert browser.execute_script(visible_target, 420, 10)
     assert browser.find_elements(By.CSS_SELECTOR, ".textLayer span") == []
     bookmark = browser.find_element(By.CSS_SELECTOR, "#bookmarksList button")
     bookmark.send_keys(Keys.ENTER)
@@ -237,14 +257,42 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     node("prevPage").click()
     wait.until(lambda _: "First line of text." in node("pageSurface").get_attribute("textContent"))
     staged = pdf.with_suffix(".updated")
-    fixture(staged, external_url, text="Updated line of text.")
+    browser.execute_script("window.scrollTo(0, 0)")
+    copy_pdf_text(browser)
+    assert node("reloadStatus").text.startswith("Reload failed")
+    Select(node("zoomSelect")).select_by_value("3.0")
+    wait.until(lambda _: node("pdfCanvas").size["width"] == 604)
+    old_web = wait.until(lambda _: browser.find_element(
+        By.CSS_SELECTOR, '.pageLink[aria-label="Example HTTPS link"]'))
+    browser.execute_script("""
+        window.scrollTo(0, 120);
+        document.querySelector('#canvasContainer').scrollLeft = 32;
+    """)
+    scroll = "return [window.scrollY, document.querySelector('#canvasContainer').scrollLeft]"
+    before = browser.execute_script(scroll)
+    assert all(value > 0 for value in before), before
+    replacement_url = external_url + "?edition=2"
+    fixture(staged, replacement_url, text="Updated line of text.")
     staged.replace(pdf)
     wait.until(lambda _: (version := source_version()) and version != corrupt_version)
-    node("prevPage").send_keys("r")
+    ActionChains(browser).send_keys("r").perform()
     wait.until(lambda _: "Updated line of text." in node("pageSurface").get_attribute("textContent"))
     assert not node("reloadStatus").text
     assert mode.first_selected_option.get_attribute("value") == "read"
-    assert Select(node("zoomSelect")).first_selected_option.get_attribute("value") == "2.0"
+    assert Select(node("zoomSelect")).first_selected_option.get_attribute("value") == "3.0"
+    assert node("pageIndicator").text == "Page 1 / 2"
+    assert browser.execute_script(scroll) == before
+    assert wait.until(lambda _: browser.find_elements(By.CSS_SELECTOR, ".pageLink"))
+    try:
+        old_web.is_enabled()
+    except StaleElementReferenceException:
+        pass
+    else:
+        raise AssertionError("The old external-link control is still connected")
+    web = browser.find_element(By.CSS_SELECTOR, '.pageLink[aria-label="Example HTTPS link"]')
+    web.send_keys(Keys.ENTER)
+    assert node("externalLinkUrl").text == replacement_url
+    node("externalLinkCancel").click()
 
 
 requests = []
