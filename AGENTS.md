@@ -82,6 +82,8 @@ from syntax checks and disclose any that were not run.
 ## Reload and review guardrails
 
 - Render replacement PDFs offscreen and commit only after successful rendering.
+  When updating PDF.js, verify errors from the worker drawing stream still
+  reject the render promise, including on repeated attempts on the same page.
   Keep the entire old byte snapshot and live PDF.js document on failure, so even
   unvisited pages remain navigable. Copy the snapshot before handing it to a
   worker, which may detach the input buffer.

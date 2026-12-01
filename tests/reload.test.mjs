@@ -304,3 +304,22 @@ test('browser sources reject oversized files before buffering and cancel oversiz
   await assert.rejects(api.serverSource(async () => streamed).read(), /file size limit/);
   assert.equal(cancelled, true);
 });
+
+test('HTTP snapshots assemble split chunks and reject an incomplete or overlong uncompressed response', async () => {
+  const read = headers => {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(10, 20));
+        controller.enqueue(Uint8Array.of(30));
+        controller.close();
+      },
+    });
+    return api.serverSource(async () => new Response(body, { headers })).read();
+  };
+  const expected = Uint8Array.of(10, 20, 30);
+  assert.deepEqual((await read({ 'Content-Length': '3' })).bytes, expected);
+  assert.deepEqual((await read({})).bytes, expected);
+  assert.deepEqual((await read({ 'Content-Length': '8', 'Content-Encoding': 'gzip' })).bytes, expected);
+  await assert.rejects(read({ 'Content-Length': '4' }), /length/i);
+  await assert.rejects(read({ 'Content-Length': '2' }), /length/i);
+});

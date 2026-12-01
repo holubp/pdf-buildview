@@ -6,12 +6,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makePdf } from './fixtures/interaction-pdf.mjs';
 
-// This suite uses no matrix operations or canvas rendering. The browser library
-// constructs an unused identity matrix during import; Node has no DOMMatrix.
+// The display module constructs an identity matrix during import. The tests
+// exercise parsing and render errors without allocating a browser canvas.
 globalThis.DOMMatrix ||= class DOMMatrix {};
 const pdfjs = await import('../pdfjs/pdf.mjs');
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('../pdfjs-worker.mjs', import.meta.url).href;
 
+// Exercise the compatibility shim on the worker's first import.
 test('PDF.js retains the HTTPS annotation when the runtime lacks URL.parse', async () => {
   const descriptor = Object.getOwnPropertyDescriptor(URL, 'parse');
   delete URL.parse;
@@ -153,6 +154,24 @@ test('real link annotations expose both URL fields and only the HTTPS address is
     assert.equal(typeof policy.externalWebUrl, 'function', 'the viewer needs a separate URL policy');
     assert.equal(policy.externalWebUrl(web), 'https://example.invalid/references?q=paper&view=full#methods');
     assert.equal(policy.externalWebUrl(mail), null);
+  } finally {
+    await task.destroy();
+  }
+});
+
+test('real PDF.js rejects a page that exceeds the image limit on every render attempt', async () => {
+  const task = pdfjs.getDocument({ data: makePdf({ withImage: true }), stopAtErrors: true, maxImageSize: 1 });
+  try {
+    const page = await (await task.promise).getPage(2);
+    const canvasContext = {
+      canvas: { width: 40, height: 40 }, fillRect() {}, save() {}, restore() {}, transform() {}, setLineDash() {},
+      getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const render = page.render({ canvasContext, viewport: page.getViewport({ scale: 1 }) });
+      await assert.rejects(render.promise, /image exceeded maximum allowed size/i);
+    }
+    await assert.rejects(page.getOperatorList(), /image exceeded maximum allowed size/i);
   } finally {
     await task.destroy();
   }

@@ -35,7 +35,8 @@ function checkPDFSize(length) {
 }
 
 async function readPDFResponse(response) {
-  const declared = Number(response.headers.get('Content-Length'));
+  const rawLength = response.headers.get('Content-Length');
+  const declared = rawLength === null ? NaN : Number(rawLength);
   if (declared > MAX_PDF_BYTES) {
     await response.body?.cancel().catch(() => {});
     checkPDFSize(declared);
@@ -46,7 +47,11 @@ async function readPDFResponse(response) {
     return bytes;
   }
 
-  // Fetch's Content-Length can be missing or reflect compressed data.
+  // The launcher sends an uncompressed snapshot with an exact length.
+  // Write into its final buffer directly so chunks can be collected as we read.
+  const encoding = response.headers.get('Content-Encoding');
+  const fixed = (!encoding || encoding.toLowerCase() === 'identity') && Number.isSafeInteger(declared) && declared >= 0
+    ? new Uint8Array(declared) : null;
   const reader = response.body.getReader();
   const chunks = [];
   let length = 0;
@@ -54,15 +59,25 @@ async function readPDFResponse(response) {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      length += value.byteLength;
-      checkPDFSize(length);
-      chunks.push(value);
+      const end = length + value.byteLength;
+      checkPDFSize(end);
+      if (fixed) {
+        if (end > fixed.length) throw Error('PDF exceeds its declared response length');
+        fixed.set(value, length);
+      } else {
+        chunks.push(value);
+      }
+      length = end;
     }
   } catch (error) {
     await reader.cancel().catch(() => {});
     throw error;
   } finally {
     reader.releaseLock();
+  }
+  if (fixed) {
+    if (length !== fixed.length) throw Error('PDF is shorter than its declared response length');
+    return fixed;
   }
   const bytes = new Uint8Array(length);
   let offset = 0;

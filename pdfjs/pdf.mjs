@@ -12224,20 +12224,20 @@ class PDFPageProxy {
         if (this._transport.destroyed) {
           return;
         }
-        if (intentState.operatorList) {
-          intentState.operatorList.lastChunk = true;
-          for (const internalRenderTask of intentState.renderTasks) {
-            internalRenderTask.operatorListChanged();
-          }
-          this.#tryCleanup();
-        }
-        if (intentState.displayReadyCapability) {
-          intentState.displayReadyCapability.reject(reason);
-        } else if (intentState.opListReadCapability) {
+        // A worker error after StartRenderPage must still reject active renders.
+        if (intentState.opListReadCapability) {
           intentState.opListReadCapability.reject(reason);
+          intentState.renderTasks.clear();
         } else {
-          throw reason;
+          intentState.displayReadyCapability.reject(reason);
+          for (const task of intentState.renderTasks) {
+            task.cancel(reason);
+          }
         }
+        if (this._intentStates.get(cacheKey) === intentState) {
+          this._intentStates.delete(cacheKey);
+        }
+        this.cleanup();
       });
     };
     pump();

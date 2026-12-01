@@ -34,13 +34,23 @@ and marks responses as same-origin resources.
 
 The 256 MiB snapshot limit applies before local file reads, while reading HTTP
 response streams, and at the server's opened handle. The server serves one
-PDF response at a time. PDF.js rejects images larger than 16,777,216 pixels
-and uses a 32 MiB destination-area target for image resizing. The viewer
+PDF response at a time. Its uncompressed Content-Length lets the browser
+write chunks directly into the final snapshot buffer. PDF.js checks painted
+image dimensions against a 16,777,216-pixel limit and uses a 32 MiB
+destination-area target for image resizing. Image masks can allocate separately. The viewer
 bounds the visible raster and thumbnail buffers separately and calls
 `PDFPageProxy.cleanup()` when retiring a page within the same document. Read
 mode builds up to 512 link regions and inspects at most 4,096 annotations
 and 2,048 link quads on a page. The
-bookmark panel displays up to 2,048 entries across 32 levels.
+bookmark panel displays up to 2,048 entries across 32 levels. These display
+limits apply after PDF.js returns the annotation list or outline.
+
+The vendored PDF.js 5.1.91 display module has a local fix in
+`PDFPageProxy._pumpOperatorList`. A worker stream error rejects active renders
+and discards the incomplete operator list so the next attempt starts fresh.
+Upstream 5.1.91 can report a partial drawing as a successful render when an
+image exceeds the limit. Keep the real-PDF image-limit regression passing
+when replacing the vendor files.
 
 These limits apply to specific allocations. Total parser memory and CPU time
 still vary with document content. The fallback worker runs on the browser
