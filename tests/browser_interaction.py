@@ -172,7 +172,10 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     node("autoCopy").click()
     Select(node("zoomSelect")).select_by_value("1.5")
     wait.until(lambda _: node("pdfCanvas").size["width"] == 304)
-    mode.select_by_value("read")
+    browser.execute_script("arguments[0].focus()", node("zoomSelect"))
+    ActionChains(browser).send_keys("m").perform()
+    assert mode.first_selected_option.get_attribute("value") == "read"
+    assert browser.switch_to.active_element == node("zoomSelect")
     wait.until(lambda _: len(browser.find_elements(By.CSS_SELECTOR, ".textLayer span")) >= 2)
 
     copy_pdf_text(browser)

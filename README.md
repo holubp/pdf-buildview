@@ -60,7 +60,7 @@ rather than opening `index.html` through `file://`.
 | Back/forward through views | **B** / **F** restore the page, zoom, and scroll position |
 | Browse page previews or bookmarks | **Thumbnails** or **Bookmarks**, then choose a page with a click, **Enter**, or **Space** |
 | Resize navigation column | Drag the divider, or focus it and use **Left/Right** |
-| Page interaction | **Mode** dropdown. **Coordinates** (default) measures positions. **Read** enables text selection. |
+| Page interaction | **Mode** dropdown or **M** to cycle modes. **Coordinates** (default) measures positions. **Read** enables text selection. |
 | Copy PDF text | In **Read**, drag across text or long-press and adjust selection handles, then use the browser’s Copy command |
 | Follow a PDF reference | In **Read**, click or tap an internal link, or focus it with **Tab** and press **Enter** |
 | Open a web link | In **Read**, activate the link, review the full HTTP(S) address, and choose **Open in new tab** or **Cancel** |

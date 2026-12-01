@@ -894,6 +894,44 @@ test('rapid navigation increments pages rather than reusing stale page numbers',
   h.app.dispose();
 });
 
+test('M cycles the Mode dropdown without disrupting the current view or control focus', async () => {
+  const h = setup();
+  await h.app.ready;
+  await h.choose();
+  await h.key('n');
+  const { modeSelect, zoomSelect, canvasContainer, canvasWrapper, pageNumber, pageIndicator, helpBtn } = h.nodes;
+  zoomSelect.focus();
+  canvasContainer.scrollLeft = 30;
+  canvasContainer.scrollTop = 42;
+
+  assert.equal((await h.key('m')).defaultPrevented, true);
+  assert.equal(modeSelect.value, 'read');
+  assert.equal(canvasWrapper.getAttribute('data-mode'), 'read');
+  assert.equal(h.doc.activeElement, zoomSelect);
+  assert.equal(pageIndicator.textContent, 'Page 2 / 4');
+  assert.equal(zoomSelect.value, '1.5');
+  assert.deepEqual([canvasContainer.scrollLeft, canvasContainer.scrollTop], [30, 42]);
+
+  for (const properties of [{ target: pageNumber }, { target: { isContentEditable: true } },
+    { ctrlKey: true }, { altKey: true }, { metaKey: true }, { isComposing: true }, { defaultPrevented: true }]) {
+    const event = await h.key('m', properties);
+    assert.equal(event.preventDefaultCalls, 0);
+    assert.equal(modeSelect.value, 'read');
+  }
+  await h.key('m', { repeat: true });
+  assert.equal(modeSelect.value, 'read');
+  await helpBtn.emit('click');
+  await h.key('m');
+  assert.equal(modeSelect.value, 'read');
+  await h.key('Escape');
+  modeSelect.focus();
+  assert.equal((await h.key('M', { shiftKey: true })).defaultPrevented, true);
+  assert.equal(modeSelect.value, 'coordinates');
+  assert.equal(canvasWrapper.getAttribute('data-mode'), 'coordinates');
+  assert.equal(h.doc.activeElement, modeSelect);
+  h.app.dispose();
+});
+
 test('page shortcuts consume defaults across nontext controls and keep focus and zoom', async () => {
   const h = setup({ server: true }); await h.app.ready;
   const { zoomSelect, unitSelect, autoRefresh, autoCopy, retainViewport, openFile,

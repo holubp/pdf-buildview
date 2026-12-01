@@ -420,10 +420,10 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   listen(container, 'scroll', updateLinkHover);
   listen(wrapper, 'mousemove', event => updateOverlays(...eventPoint(event)));
   listen(wrapper, 'mouseleave', clearOverlays);
-  listen(modeSelect, 'change', () => {
-    const nextMode = modeSelect.value;
+  function setMode(nextMode) {
     if (nextMode === mode) return;
     mode = nextMode;
+    modeSelect.value = mode;
     clearLinkHover();
     viewGeneration++;
     wrapper.setAttribute('data-mode', mode);
@@ -434,7 +434,8 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     linkStatus.style.visibility = mode === 'read' ? '' : 'hidden';
     surface.setMode(mode);
     closeExternalLink();
-  });
+  }
+  listen(modeSelect, 'change', () => setMode(modeSelect.value));
   listen(unitSelect, 'change', () => { if (hasCrosshair) updateOverlays(lastX, lastY); });
   listen(wrapper, 'click', async event => {
     const started = event.detail === 0 ? null : pointerView;
@@ -639,6 +640,15 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       return;
     }
     const key = event.key?.toLowerCase();
+    if (key === 'm') {
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey ||
+          event.altKey || isTextEditing(event.target)) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      const modes = Array.from(modeSelect.options, option => option.value);
+      setMode(modes[(modes.indexOf(mode) + 1) % modes.length]);
+      return;
+    }
     if ((key === 'b' || key === 'f') && controller.active && !event.defaultPrevented &&
         !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
         !isTextEditing(event.target)) {
