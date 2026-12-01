@@ -275,6 +275,7 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     fixture(staged, replacement_url, text="Updated line of text.")
     staged.replace(pdf)
     wait.until(lambda _: (version := source_version()) and version != corrupt_version)
+    browser.execute_script("arguments[0].focus({preventScroll: true})", node("prevPage"))
     ActionChains(browser).send_keys("r").perform()
     wait.until(lambda _: "Updated line of text." in node("pageSurface").get_attribute("textContent"))
     assert not node("reloadStatus").text
