@@ -148,6 +148,13 @@ export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onExter
           left: `${first.left}px`, top: `${first.top}px`,
           width: `${first.right - first.left}px`, height: `${first.bottom - first.top}px`,
         });
+        const border = annotation.borderStyle;
+        const color = annotation.borderColor;
+        const borderWidth = border?.width * viewport.scale * (viewport.userUnit ?? 1);
+        const borderValue = !annotation.hasAppearance && Number.isFinite(borderWidth) && borderWidth > 0 && color?.length === 3 &&
+          Array.from(color).every(value => Number.isInteger(value) && value >= 0 && value <= 255)
+          ? `${borderWidth}px ${border.style === 2 ? 'dashed' : 'solid'} rgb(${Array.from(color).join(', ')})` : null;
+        const underlineEdge = { 0: 'Bottom', 90: 'Left', 180: 'Top', 270: 'Right' }[viewport.rotation ?? 0];
         for (const { left, top, right, bottom } of regions) {
           const focusRegion = doc.createElement('span');
           focusRegion.setAttribute('aria-hidden', 'true');
@@ -155,6 +162,10 @@ export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onExter
             left: `${left - first.left}px`, top: `${top - first.top}px`,
             width: `${right - left}px`, height: `${bottom - top}px`,
           });
+          if (borderValue) {
+            if (border.style === 5) focusRegion.style[`border${underlineEdge}`] = borderValue;
+            else focusRegion.style.border = borderValue;
+          }
           control.append(focusRegion);
         }
         const link = { view, control, destination, url, regions };

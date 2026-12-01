@@ -185,7 +185,8 @@ test('automatic poll skips unchanged version, retries invalid candidate, and nev
   const h = harness();
   await h.controller.select(h.source);
   let meta = { ready: true, version: 'v1' }, requests = 0;
-  const poll = new api.AutoRefresh(h.controller, async () => { requests++; return meta; }, h.controller.report);
+  let now = 0;
+  const poll = new api.AutoRefresh(h.controller, async () => { requests++; return meta; }, h.controller.report, () => now);
   assert.equal(poll.enabled, false);
   await poll.tick(); assert.equal(requests, 0);
   poll.setEnabled(true);
@@ -197,9 +198,12 @@ test('automatic poll skips unchanged version, retries invalid candidate, and nev
   h.source.read = async () => { reads++; return { bytes: pdf('bad-render'), version: 'v2' }; };
   await Promise.all([poll.tick(), poll.tick()]);
   assert.equal(reads, 1);
+  await poll.tick(); assert.equal(reads, 1);
+  now += 4000;
   await poll.tick(); assert.equal(reads, 2);
   assert.equal(h.controller.version, 'v1');
   h.source.read = async () => ({ bytes: pdf('fixed'), version: 'v2' });
+  now += 8000;
   await poll.tick(); assert.equal(h.controller.version, 'v2');
   assert.equal(h.warning, '');
   poll.setEnabled(false);

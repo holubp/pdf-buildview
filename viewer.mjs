@@ -23,6 +23,8 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   const canvas = el('pdfCanvas'), overlay = el('overlayCanvas'), wrapper = el('canvasWrapper');
   const container = el('canvasContainer'), tooltip = el('tooltip'), help = el('helpOverlay');
   const modeSelect = el('modeSelect'), surfaceHost = el('pageSurface');
+  const helpButton = el('helpBtn'), closeHelpButton = el('closeHelp');
+  let helpInvoker;
   const coordinates = el('coordinates'), copyStatus = el('copyStatus');
   const linkStatus = el('linkStatus');
   const externalDialog = el('externalLinkDialog'), externalAddress = el('externalLinkUrl');
@@ -38,7 +40,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   const zoomSteps = Array.from(zoomSelect.options).map(option => Number(option.value));
   let page = 1, scale = Number(zoomSelect.value), lastX = 0, lastY = 0;
   let cssWidth = 0, cssHeight = 0, hasCrosshair = false, copyTimeout;
-  let selectionIntent = 0, pageIntent = 0, disposed = false;
+  let selectionIntent = 0, pickerIntent = 0, pageIntent = 0, disposed = false;
   let autoRefreshPreferred = true, initialServerOpen = false, startupRefreshGeneration = 0, cancelInitialRetry;
   const listeners = [];
   const listen = (target, name, fn, options) => {
@@ -51,6 +53,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
 
   function onExternalLink(url, invoker) {
     if (pendingExternalLink || disposed || mode !== 'read') return;
+    beginPageChoice();
     pendingExternalLink = { url, invoker, generation: viewGeneration };
     externalAddress.textContent = url;
     externalDialog.showModal();
@@ -82,7 +85,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   });
 
   async function prepare(bytes, view, existing = null) {
-    let task, pdf;
+    let task, pdf, stage;
     try {
       if (existing) pdf = existing.doc;
       else {
@@ -95,15 +98,24 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       const pdfPage = await pdf.getPage(num);
       if (view.linkDestination && !view.linkDestination.current()) throw Error('Superseded PDF reference');
       const viewport = pdfPage.getViewport({ scale: view.scale });
-      const stage = doc.createElement('canvas');
-      stage.width = Math.round(viewport.width * DPR);
-      stage.height = Math.round(viewport.height * DPR);
-      await pdfPage.render({ canvasContext: stage.getContext('2d'), viewport,
-        transform: [DPR, 0, 0, DPR, 0, 0] }).promise;
+      const { width, height } = viewport;
+      if (!(Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0)) {
+        throw Error('Invalid PDF page dimensions');
+      }
+      // CSS coordinates retain their requested zoom. Only the bitmap is bounded.
+      const rasterScale = Math.min(DPR, 4096 / width, 4096 / height, Math.sqrt(8388608 / width / height));
+      stage = doc.createElement('canvas');
+      const release = () => { stage.width = stage.height = 0; };
+      stage.width = Math.max(1, Math.floor(width * rasterScale));
+      stage.height = Math.max(1, Math.floor(height * rasterScale));
+      const context = stage.getContext('2d');
+      if (!context) throw Error('Could not allocate the page canvas');
+      await pdfPage.render({ canvasContext: context, viewport,
+        transform: [stage.width / width, 0, 0, stage.height / height, 0, 0] }).promise;
       return { doc: pdf, pdfPage, viewport, canvas: stage, page: num, scale: view.scale,
-        width: viewport.width, height: viewport.height,
-        destroy: existing?.destroy || (() => task.destroy()) };
+        width, height, release, destroy: existing?.destroy || (() => task.destroy()) };
     } catch (error) {
+      if (stage) stage.width = stage.height = 0;
       if (task) { try { await task.destroy(); } catch {} }
       throw error;
     }
@@ -178,16 +190,17 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       linkTarget = destinationViewportTarget(view.linkDestination.explicit, candidate.viewport, [x, y]);
       if (!Object.values(linkTarget).every(Number.isFinite)) throw Error('Invalid PDF reference position');
     }
-    // No visible canvas is resized/cleared until staging has rendered successfully.
+    // Publish the prepared bitmap directly through the stable input surface.
+    // The old bitmap is never resized or copied into as part of staging.
+    canvas.replaceChildren(candidate.canvas);
+    controller.active?.release();
     viewGeneration++;
     if (view.coordinatePinch) view.coordinatePinch.generation = viewGeneration;
     page = candidate.page; scale = candidate.scale;
     cssWidth = candidate.width; cssHeight = candidate.height;
     for (const target of [canvas, overlay]) {
-      target.width = candidate.canvas.width; target.height = candidate.canvas.height;
       target.style.width = `${cssWidth}px`; target.style.height = `${cssHeight}px`;
     }
-    canvas.getContext('2d').drawImage(candidate.canvas, 0, 0);
     wrapper.style.width = `${cssWidth + canvas.clientLeft * 2}px`;
     wrapper.style.height = `${cssHeight + canvas.clientTop * 2}px`;
     overlay.style.left = surfaceHost.style.left = `${canvas.clientLeft}px`;
@@ -246,7 +259,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     if (!response.ok) throw Error('Server source information is unavailable');
     return response.json();
   }
-  const poll = new AutoRefresh(controller, metadata, report);
+  const poll = new AutoRefresh(controller, metadata, report, () => win.performance.now());
   function syncAutoRefresh() {
     autoRefresh.disabled = disposed || controller.source?.kind !== 'server';
     autoRefresh.checked = !autoRefresh.disabled && autoRefreshPreferred;
@@ -276,18 +289,13 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     tooltip.textContent = text; tooltip.style.display = 'block';
     tooltip.style.left = `${lastX + canvas.clientLeft + 8}px`;
     tooltip.style.top = `${lastY + canvas.clientTop + 8}px`;
-    const ctx = overlay.getContext('2d');
-    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, overlay.width, overlay.height);
-    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    ctx.setLineDash([1, 2]); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,0.6)';
-    ctx.beginPath(); ctx.moveTo(lastX + .5, 0); ctx.lineTo(lastX + .5, cssHeight); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(0, lastY + .5); ctx.lineTo(cssWidth, lastY + .5); ctx.stroke();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    overlay.style.setProperty('--crosshair-x', `${lastX}px`);
+    overlay.style.setProperty('--crosshair-y', `${lastY}px`);
+    overlay.hidden = false;
   }
   function clearOverlays() {
     tooltip.style.display = 'none';
-    const ctx = overlay.getContext('2d');
-    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, overlay.width, overlay.height);
+    overlay.hidden = true;
     hasCrosshair = false;
   }
   function eventPoint(event) {
@@ -344,14 +352,16 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     return controller.select(source, { retain: el('retainViewport').checked });
   }
   listen(el('openFile'), 'click', async () => {
-    const intent = ++selectionIntent;
+    const picker = ++pickerIntent, intent = selectionIntent;
     if (typeof win.showOpenFilePicker !== 'function') { fileInput.click(); return; }
     try {
       const [handle] = await win.showOpenFilePicker({ multiple: false,
         types: [{ description: 'PDF documents', accept: { 'application/pdf': ['.pdf'] } }] });
-      if (handle) await selectFile(fileSource(null, handle), intent);
+      if (handle && picker === pickerIntent && intent === selectionIntent && !disposed) {
+        await selectFile(fileSource(null, handle), ++selectionIntent);
+      }
     } catch (error) {
-      if (error.name === 'AbortError' || intent !== selectionIntent) return;
+      if (error.name === 'AbortError' || picker !== pickerIntent || intent !== selectionIntent || disposed) return;
       if (error.name === 'NotSupportedError' || error.name === 'SecurityError') fileInput.click();
       else report(`Could not open PDF: ${error.message}`);
     }
@@ -395,14 +405,32 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     await navigate({ scale: requested });
     syncZoom();
   });
-  listen(el('helpBtn'), 'click', () => { help.style.display = 'flex'; });
-  listen(help, 'click', () => { help.style.display = 'none'; });
+  function openHelp() {
+    if (help.open) return;
+    helpInvoker = doc.activeElement;
+    help.showModal();
+    closeHelpButton.focus({ preventScroll: true });
+  }
+  function closeHelp() {
+    if (!help.open) return;
+    help.close();
+    const target = helpInvoker?.isConnected && helpInvoker !== doc.body ? helpInvoker : helpButton;
+    target.focus({ preventScroll: true });
+    helpInvoker = null;
+  }
+  listen(helpButton, 'click', openHelp);
+  listen(closeHelpButton, 'click', closeHelp);
+  listen(help, 'click', event => { if (event.target === help) closeHelp(); });
+  listen(help, 'cancel', event => { event.preventDefault(); closeHelp(); });
   listen(doc, 'keydown', event => {
     if (pendingExternalLink) {
       if (event.key === 'Escape') { event.preventDefault(); closeExternalLink(); }
       return;
     }
-    if (event.key === 'Escape') { help.style.display = 'none'; event.preventDefault(); return; }
+    if (help.open) {
+      if (event.key === 'Escape') { event.preventDefault(); closeHelp(); }
+      return;
+    }
     const key = event.key?.toLowerCase();
     const letter = key === 'p' || key === 'n';
     if (letter || ['pageup', 'pagedown', 'home', 'end'].includes(key)) {
@@ -418,17 +446,17 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     if (isReloadKey(event)) { event.preventDefault(); return controller.reload(); }
     if (event.metaKey) return;
     if (!event.altKey && !event.ctrlKey && !event.shiftKey && event.key?.toLowerCase() === 'h') {
-      help.style.display = 'flex'; event.preventDefault(); return;
+      openHelp(); event.preventDefault(); return;
     }
     if (!controller.active) return;
     if (mode === 'coordinates' && event.altKey && !event.ctrlKey && !event.shiftKey && event.key.startsWith('Arrow')) {
       const [dx, dy] = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[event.key] || [0, 0];
       updateOverlays(lastX + dx, lastY + dy); event.preventDefault(); return;
     }
-    if (event.ctrlKey && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+    if (event.ctrlKey && !event.altKey && !event.shiftKey && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
       event.preventDefault(); return turnPage(event.key === 'ArrowLeft' ? -1 : 1);
     }
-    if (event.ctrlKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+    if (event.ctrlKey && !event.altKey && !event.shiftKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
       win.scrollBy(0, event.key === 'ArrowUp' ? -40 : 40); event.preventDefault(); return;
     }
     if (event.ctrlKey || event.altKey) return;
@@ -566,6 +594,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       controller.epoch++; controller._abort?.abort();
       surface.dispose();
       closeExternalLink();
+      closeHelp();
       panels.dispose();
       if (controller.active) void controller.dispose(controller.active);
     } };

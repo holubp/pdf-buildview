@@ -122,7 +122,7 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
   innerWidth = 1200, configurePDF, annotations, renderText, clipboardWrite } = {}) {
   assert.ok(readyAPI, 'browser integration is missing');
   const names = ['fileInput', 'openFile', 'prevPage', 'nextPage', 'zoomSelect', 'unitSelect', 'autoCopy', 'autoRefresh',
-    'retainViewport', 'helpBtn', 'helpOverlay', 'canvasContainer', 'canvasWrapper', 'pdfCanvas', 'overlayCanvas',
+    'retainViewport', 'helpBtn', 'helpOverlay', 'closeHelp', 'canvasContainer', 'canvasWrapper', 'pdfCanvas', 'overlayCanvas',
     'pageIndicator', 'coordinates', 'tooltip', 'reloadStatus', 'copyStatus'];
   const nodes = Object.fromEntries(names.map(id => [id, new Element(id)]));
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
@@ -161,6 +161,7 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
   [doc.body, ...Object.values(nodes)].forEach(owned);
   doc.body.append(...Object.values(nodes));
   nodes.canvasWrapper.append(nodes.pdfCanvas, nodes.overlayCanvas, nodes.tooltip);
+  nodes.helpOverlay.append(nodes.closeHelp);
   if (nodes.pageSurface) nodes.canvasWrapper.append(nodes.pageSurface);
   nodes.navigationColumn.append(nodes.thumbnailsPanel, nodes.bookmarksPanel);
   nodes.thumbnailsPanel.append(nodes.thumbnailsStatus, nodes.thumbnailsViewport);
@@ -173,6 +174,8 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
   if (nodes.thumbnailsViewport) nodes.thumbnailsViewport.clientHeight = 576;
   const timers = new Map(); let timerId = 0, intervalId;
   const win = new Element();
+  let now = 0;
+  win.performance = { now: () => now };
   const opened = [];
   Object.assign(win, { innerWidth, innerHeight: 900, devicePixelRatio: dpr, scrollX: 31, scrollY: 419,
     open(...args) { opened.push(args); },
@@ -260,7 +263,7 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
     setServer(next, v) { body = next; version = v; },
     async choose(body = 'local-good') { nodes.fileInput.files = [file(body)]; await nodes.fileInput.emit('change'); },
     pdfRequests() { return requests.filter(request => request.url === '/api/pdf'); },
-    tick() { return timers.get(intervalId)?.(); },
+    tick(elapsed = 1000) { now += elapsed; return timers.get(intervalId)?.(); },
     retry() {
       const retry = [...timers.entries()].find(([id]) => id !== intervalId);
       assert.ok(retry, 'initial read should schedule a paced retry');
@@ -288,7 +291,7 @@ test('Coordinates is the default and Read shows text without a canvas render or 
   h.nodes.autoCopy.checked = false;
   await h.nodes.pdfCanvas.emit('mousemove', { clientX: 120, clientY: 238 });
   assert.equal(h.nodes.tooltip.style.display, 'block');
-  const rendered = h.nodes.pdfCanvas.drawn;
+  const rendered = h.nodes.pdfCanvas.firstChild;
   await h.setMode('read');
   await flush();
   const host = h.nodes.pageSurface;
@@ -296,7 +299,7 @@ test('Coordinates is the default and Read shows text without a canvas render or 
   assert.equal(textViewport, h.renders.at(-1).viewport);
   assert.equal(host.firstChild.style['--total-scale-factor'], 3);
   assert.deepEqual([host.style.left, host.style.top, host.style.width, host.style.height], ['2px', '2px', '450px', '600px']);
-  assert.equal(h.nodes.pdfCanvas.drawn, rendered);
+  assert.equal(h.nodes.pdfCanvas.firstChild, rendered);
   assert.equal(h.nodes.tooltip.style.display, 'none');
   assert.equal(h.nodes.zoomSelect.value, '1.5');
   assert.equal(h.nodes.unitSelect.value, 'mm');
@@ -422,9 +425,9 @@ test('Read leaves drag selection native even while Auto-copy is on', async () =>
 
 test('optional text errors preserve the displayed canvas and reload warning', async () => {
   const h = setup(); await h.app.ready; await h.choose('bad-text'); await h.key('r');
-  const canvas = h.nodes.pdfCanvas.drawn, warning = h.nodes.reloadStatus.textContent;
+  const canvas = h.nodes.pdfCanvas.firstChild, warning = h.nodes.reloadStatus.textContent;
   await h.setMode('read'); await flush();
-  assert.equal(h.nodes.pdfCanvas.drawn, canvas);
+  assert.equal(h.nodes.pdfCanvas.firstChild, canvas);
   assert.match(warning, /Choose or drop/);
   assert.equal(h.nodes.reloadStatus.textContent, warning);
   assert.equal(h.nodes.pageSurface.textContent, '');
@@ -679,9 +682,9 @@ test('server R preserves page, zoom and both scrolling offsets even when retain 
 for (const bad of ['bad-load', 'bad-render']) {
   test(`server ${bad}: keep old canvas/document; unvisited page still works; recover`, async () => {
     const h = setup({ server: true }); await h.app.ready;
-    const original = h.nodes.pdfCanvas.drawn;
+    const original = h.nodes.pdfCanvas.firstChild;
     h.setServer(bad, 'v2'); await h.key('r');
-    assert.equal(h.nodes.pdfCanvas.drawn, original);
+    assert.equal(h.nodes.pdfCanvas.firstChild, original);
     assert.equal(h.documents[0].destroyed, false);
     assert.match(h.nodes.reloadStatus.textContent, /Reload failed/);
     await h.key('n');
@@ -760,11 +763,11 @@ test('automatic refresh starts enabled and retries corrupt output at the same ve
   assert.equal(h.pdfRequests().length, 1, 'an unchanged version needs no reread');
   h.setServer('bad-render', 'v2');
   await h.tick(); await h.tick();
-  assert.equal(h.pdfRequests().length, 3);
+  assert.equal(h.pdfRequests().length, 2);
   assert.equal(h.app.controller.version, 'v1');
   assert.match(h.nodes.reloadStatus.textContent, /Reload failed/);
-  h.setServer('fixed', 'v2'); await h.tick();
-  assert.equal(h.pdfRequests().length, 4);
+  h.setServer('fixed', 'v2'); await h.tick(4000);
+  assert.equal(h.pdfRequests().length, 3);
   assert.equal(h.app.controller.version, 'v2');
   assert.equal(h.nodes.autoRefresh.checked, true);
   assert.equal(h.nodes.reloadStatus.textContent, '');
@@ -834,10 +837,10 @@ test('failed selection retains the server document and polling; file sources sus
   const h = setup({ server: true, picker: async () => [{ getFile: async () => file('handle') }] });
   await h.app.ready;
   const server = h.app.controller.source;
-  const original = h.nodes.pdfCanvas.drawn;
+  const original = h.nodes.pdfCanvas.firstChild;
   await h.choose('bad-load');
   assert.equal(h.app.controller.source, server);
-  assert.equal(h.nodes.pdfCanvas.drawn, original);
+  assert.equal(h.nodes.pdfCanvas.firstChild, original);
   assert.equal(h.nodes.autoRefresh.checked, true);
   h.setServer('updated', 'v2'); await h.tick();
   assert.equal(h.app.controller.version, 'v2');
@@ -1128,9 +1131,9 @@ test('failed zoom staging keeps active zoom and restores its dropdown value', as
     getViewport: ({ scale }) => ({ width: 300 * scale, height: 400 * scale }),
     render: () => ({ promise: Promise.reject(Error('page rendering failed')) }),
   });
-  const old = h.nodes.pdfCanvas.drawn;
+  const old = h.nodes.pdfCanvas.firstChild;
   h.nodes.zoomSelect.value = '6.0'; await h.nodes.zoomSelect.emit('change');
-  assert.equal(h.nodes.pdfCanvas.drawn, old);
+  assert.equal(h.nodes.pdfCanvas.firstChild, old);
   assert.equal(h.nodes.zoomSelect.value, '1.5');
   h.app.dispose();
 });
@@ -1142,8 +1145,9 @@ test('physical readout and staging transform remain aligned at DPR 1, 2 and 3', 
     await h.nodes.pdfCanvas.emit('mousemove', { clientX: 120, clientY: 238 });
     assert.match(h.nodes.coordinates.textContent, /\(2.54cm,5.08cm\)/);
     assert.deepEqual(h.renders.at(-1).transform, [dpr, 0, 0, dpr, 0, 0]);
-    assert.equal(h.nodes.pdfCanvas.width, 450 * dpr);
-    assert.equal(h.nodes.overlayCanvas.width, h.nodes.pdfCanvas.width);
+    assert.equal(h.nodes.pdfCanvas.firstChild.width, 450 * dpr);
+    assert.equal(h.nodes.overlayCanvas.style.width, h.nodes.pdfCanvas.style.width);
+    assert.equal(h.nodes.overlayCanvas.style['--crosshair-x'], '108px');
     h.app.dispose();
   }
 });
@@ -1443,11 +1447,11 @@ test('replacement retires deferred thumbnail reads and keeps an open panel bound
   await h.choose('old');
   await started.promise;
   await h.choose('short');
-  const committed = pdfCanvas.drawn;
+  const committed = pdfCanvas.firstChild;
   gate.resolve();
   await settlePanels();
   assert.equal(staleRenders, 0);
-  assert.equal(pdfCanvas.drawn, committed);
+  assert.equal(pdfCanvas.firstChild, committed);
   assert.equal(h.documents[0].destroyed, true);
   assert.equal(findText(thumbnailsRows, '1').getAttribute('aria-current'), 'page');
   assert.equal(findText(thumbnailsRows, '2'), undefined);
@@ -1577,14 +1581,14 @@ test('closing thumbnails during a render cancels it and leaves reopening and dis
   await h.app.ready; await h.choose();
   const { thumbnailsRows, thumbnailsToggle, pdfCanvas } = h.nodes;
   assert.ok(thumbnailsRows, 'thumbnail viewport is missing');
-  const committed = pdfCanvas.drawn;
+  const committed = pdfCanvas.firstChild;
   await thumbnailsToggle.emit('click');
   const canvas = await begun.promise;
   await thumbnailsToggle.emit('click'); await settlePanels();
   assert.equal(cancels, 1);
   assert.equal(canvas.width, 0);
   assert.equal(thumbnailsRows.children.length, 0);
-  assert.equal(pdfCanvas.drawn, committed);
+  assert.equal(pdfCanvas.firstChild, committed);
   await thumbnailsToggle.emit('click'); await settlePanels();
   assert.ok(findText(thumbnailsRows, '1'));
   h.app.dispose();
@@ -1800,7 +1804,7 @@ for (const dpr of [1, 2]) {
     assert.equal(h.nodes.canvasContainer.scrollLeft, 60);
     assert.equal(h.win.scrollY, 100);
     assert.equal(h.app.controller.active.scale, 2);
-    assert.equal(h.nodes.pdfCanvas.width, 400 * dpr);
+    assert.equal(h.nodes.pdfCanvas.firstChild.width, 400 * dpr);
     h.nodes.canvasContainer.scrollLeft = 41;
     h.win.scrollY = 70;
     await h.nodes.nextPage.emit('click');
@@ -2314,4 +2318,136 @@ test('publishing a different zoom retires an outstanding external confirmation',
   assert.equal(h.app.controller.active.scale, 2);
   await h.nodes.externalLinkOpen.emit('click');
   assert.deepEqual(h.opened, []);
+});
+
+test('repair: raster is bounded while large CSS zoom and coordinate mapping are preserved', async () => {
+  const h = setup({ dpr: 3 }); await h.app.ready;
+  h.nodes.zoomSelect.value = '12.0';
+  await h.nodes.zoomSelect.emit('change');
+  await h.choose();
+  const { canvas, width, height } = h.app.controller.active;
+  assert.equal(width, 3600);
+  assert.equal(height, 4800);
+  assert.ok(canvas.width <= 4096 && canvas.height <= 4096);
+  assert.ok(canvas.width * canvas.height <= 8388608);
+  assert.equal(h.nodes.pdfCanvas.firstChild === canvas, true);
+  assert.equal(h.nodes.overlayCanvas.tagName, 'DIV');
+  await h.nodes.pdfCanvas.emit('click', { clientX: 876, clientY: 886 });
+  assert.equal(h.copied.at(-1), '(2.54cm,2.54cm)');
+  h.app.dispose();
+});
+
+test('repair: successfully prepared canvases publish without drawing into the current surface', async () => {
+  const h = setup(); await h.app.ready; await h.choose();
+  const before = h.app.controller.active.canvas;
+  h.nodes.pdfCanvas.context.drawImage = () => { throw Error('visible copy failed'); };
+  await h.nodes.nextPage.emit('click');
+  assert.equal(h.app.controller.active.page, 2);
+  assert.equal(h.nodes.pdfCanvas.firstChild === h.app.controller.active.canvas, true);
+  assert.equal(before.width, 0);
+  h.app.dispose();
+});
+
+test('repair: boundary page and zoom commands retain the current Read text and bitmap', async () => {
+  const h = setup(); await h.app.ready; await h.choose('short');
+  h.nodes.zoomSelect.value = '12.0';
+  await h.nodes.zoomSelect.emit('change');
+  await h.setMode('read'); await flush();
+  const count = h.renders.length, text = h.nodes.pageSurface.firstChild;
+  await h.nodes.prevPage.emit('click'); await h.nodes.nextPage.emit('click'); await h.key('+');
+  assert.equal(h.renders.length, count);
+  assert.equal(h.nodes.pageSurface.firstChild === text, true);
+  h.app.dispose();
+});
+
+for (const delay of ['resolution', 'render']) {
+  test(`repair: accepted external prompt supersedes internal link ${delay}`, async () => {
+    const pending = deferred();
+    const h = setup({
+      annotations: () => [link([10, 340, 80, 390], delay === 'resolution' ? 'slow' : fitLink(3)),
+        { ...externalAnnotation, rect: [100, 340, 180, 390] }],
+      configurePDF(pdf) {
+        pdf.getDestination = () => pending.promise;
+        const getPage = pdf.getPage.bind(pdf);
+        pdf.getPage = async page => {
+          const result = await getPage(page);
+          if (delay === 'render' && page === 3) result.render = () => ({ promise: pending.promise });
+          return result;
+        };
+      },
+    });
+    await h.app.ready; await h.choose(); await h.setMode('read'); await flush();
+    const [internal, external] = linksIn(h.nodes.pageSurface);
+    const jump = internal.emit('click', { detail: 0 });
+    await flush();
+    await external.emit('click', { detail: 0 });
+    pending.resolve(fitLink(3));
+    await jump;
+    assert.equal(h.app.controller.active.page, 1);
+    assert.equal(h.nodes.externalLinkDialog.open, true);
+    h.app.dispose();
+  });
+}
+
+test('repair: link visual cues retain authored annotation borders', async () => {
+  const h = setup({ annotations: () => [
+    link([10, 340, 80, 390], fitLink(2), { borderStyle: { width: 2, style: 5 }, borderColor: new Uint8ClampedArray([32, 64, 128]) }),
+    link([90, 340, 150, 390], fitLink(2), { borderStyle: { width: 1, style: 2 }, borderColor: [60, 10, 30] }),
+  ] });
+  await h.app.ready; await h.choose(); await h.setMode('read'); await flush();
+  const [underline, dashed] = linksIn(h.nodes.pageSurface);
+  assert.equal(underline.firstChild.style.borderBottom, '3px solid rgb(32, 64, 128)');
+  assert.equal(dashed.firstChild.style.border, '1.5px dashed rgb(60, 10, 30)');
+  h.app.dispose();
+});
+
+test('repair: Read does not capture extended word selection modifiers', async () => {
+  const h = setup(); await h.app.ready; await h.choose(); await h.setMode('read');
+  for (const key of ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown']) {
+    assert.equal((await h.key(key, { ctrlKey: true, shiftKey: true })).defaultPrevented, false);
+  }
+  assert.equal(h.app.controller.active.page, 1);
+  assert.equal((await h.key('ArrowRight', { ctrlKey: true })).defaultPrevented, true);
+  assert.equal(h.app.controller.active.page, 2);
+  h.app.dispose();
+});
+
+test('repair: Help is modal, keeps viewer shortcuts inactive, and restores focus', async () => {
+  const h = setup(); await h.app.ready; await h.choose();
+  h.nodes.helpBtn.focus();
+  await h.nodes.helpBtn.emit('click');
+  assert.equal(h.nodes.helpOverlay.tagName, 'DIALOG');
+  assert.equal(h.nodes.helpOverlay.open, true);
+  assert.equal(h.doc.activeElement?.id, 'closeHelp');
+  await h.key('n');
+  assert.equal(h.app.controller.active.page, 1);
+  await h.key('Escape');
+  assert.equal(h.nodes.helpOverlay.open, false);
+  assert.equal(h.doc.activeElement?.id, 'helpBtn');
+  h.app.dispose();
+});
+
+test('repair: canceling the native chooser does not displace pending server discovery', async () => {
+  const pending = deferred();
+  const h = setup({ server: true, metadata: () => pending.promise,
+    picker: async () => { throw Object.assign(Error('cancelled'), { name: 'AbortError' }); } });
+  await h.nodes.openFile.emit('click');
+  pending.resolve({ available: true, ready: true, version: 'v1' });
+  await h.app.ready;
+  assert.equal(h.app.controller.source?.kind, 'server');
+  assert.equal(h.pdfRequests().length, 1);
+  h.app.dispose();
+});
+
+test('repair: repeated corrupt-version metadata backs off but a new version jumps the queue', async () => {
+  const h = setup({ server: true }); await h.app.ready;
+  h.setServer('bad-render', 'v2');
+  await h.tick(); await h.tick(); await h.tick();
+  assert.equal(h.pdfRequests().length, 2);
+  assert.match(h.nodes.reloadStatus.textContent, /Reload failed/);
+  h.setServer('valid', 'v3');
+  await h.tick();
+  assert.equal(h.app.controller.version, 'v3');
+  assert.equal(h.pdfRequests().length, 3);
+  h.app.dispose();
 });

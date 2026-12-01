@@ -194,7 +194,11 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     wait.until(lambda _: not node("externalLinkDialog").get_attribute("open"))
     assert browser.switch_to.active_element == web
     assert browser.window_handles == [original] and len(requests) == initial_requests
-    web.send_keys(Keys.ENTER)
+    # The positive pointer case exercises a different dispatch path from Enter.
+    click_page(browser, node("pdfCanvas"), 55, 288)
+    wait.until(lambda _: node("externalLinkDialog").get_attribute("open"))
+    assert node("externalLinkUrl").text == external_url
+    assert browser.window_handles == [original] and len(requests) == initial_requests
     node("externalLinkOpen").click()
     wait.until(lambda _: len(browser.window_handles) == 2)
     browser.switch_to.window(next(handle for handle in browser.window_handles if handle != original))

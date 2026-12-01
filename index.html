@@ -78,11 +78,22 @@
       border: 2px dashed #aaa;
       cursor: crosshair;
       display: block;
+      width: 300px; height: 150px;
     }
+    #pdfCanvas > canvas { display: block; width: 100%; height: 100%; pointer-events: none; }
     #overlayCanvas {
       position: absolute; top:0; left:0;
       pointer-events: none;
       mix-blend-mode: difference;
+    }
+    #overlayCanvas::before, #overlayCanvas::after { content: ""; position: absolute; }
+    #overlayCanvas::before {
+      left: var(--crosshair-x); top: 0; width: 1px; height: 100%;
+      background: repeating-linear-gradient(to bottom, #fff9 0 1px, transparent 1px 3px);
+    }
+    #overlayCanvas::after {
+      top: var(--crosshair-y); left: 0; height: 1px; width: 100%;
+      background: repeating-linear-gradient(to right, #fff9 0 1px, transparent 1px 3px);
     }
     #canvasWrapper[data-mode="read"] #pdfCanvas { cursor: auto; }
     #pageSurface {
@@ -101,7 +112,7 @@
       background: transparent;
       pointer-events: none;
     }
-    .pageLink span { position: absolute; }
+    .pageLink span { position: absolute; box-sizing: border-box; }
     .pageLink:focus-visible { outline: none; }
     .pageLink:focus-visible span {
       outline: 2px solid #005cc5;
@@ -174,16 +185,11 @@
     .dialogButtons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.75rem; }
 
     #helpOverlay {
-      position: fixed; top:0; left:0; width:100%; height:100%;
-      background: rgba(0,0,0,0.7);
-      display: none; justify-content:center; align-items:center;
-      z-index:20; color:#fff;
+      border: 0; padding: 0; border-radius: 8px; color: #fff; background: #333;
+      width: min(400px, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem);
     }
-    #helpOverlayContent {
-      background:#333; padding:20px; border-radius:8px;
-      box-sizing: border-box; max-height: 100%; overflow: auto;
-      max-width:400px; text-align:left;
-    }
+    #helpOverlay::backdrop { background: rgb(0 0 0 / 70%); }
+    #helpOverlayContent { padding: 20px; }
     #helpOverlayContent h2 { margin-top:0; }
     #helpOverlayContent ul { padding-left:20px; }
     #helpOverlayContent li { margin-bottom:6px; }
@@ -241,8 +247,8 @@
     <div id="pdfArea">
       <div id="canvasContainer">
         <div id="canvasWrapper" data-mode="coordinates">
-          <canvas id="pdfCanvas"></canvas>
-          <canvas id="overlayCanvas"></canvas>
+          <div id="pdfCanvas"></div>
+          <div id="overlayCanvas" hidden aria-hidden="true"></div>
           <div id="pageSurface"></div>
           <div id="tooltip"></div>
         </div>
@@ -263,9 +269,9 @@
     </div>
   </dialog>
 
-  <div id="helpOverlay">
+  <dialog id="helpOverlay" aria-labelledby="helpTitle">
     <div id="helpOverlayContent">
-      <h2>Viewer Controls &amp; Hotkeys</h2>
+      <h2 id="helpTitle">Viewer Controls &amp; Hotkeys</h2>
       <ul>
         <li><strong>Load PDF</strong>: Click or drag &amp; drop</li>
         <li><strong>Prev Page</strong>: <kbd>P</kbd>, <kbd>Page Up</kbd> or <kbd>Ctrl+Left</kbd></li>
@@ -289,9 +295,9 @@
         <li>Direct reload needs browser file-handle support or a server started with <code>sh run.sh document.pdf</code>.</li>
         <li><strong>Help</strong>: <kbd>H</kbd> or <kbd>Esc</kbd></li>
       </ul>
-      <p>Click outside or press <kbd>Esc</kbd> to close</p>
+      <button id="closeHelp" type="button" autofocus>Close</button>
     </div>
-  </div>
+  </dialog>
 
   <script type="module" src="viewer.mjs"></script>
 </body>

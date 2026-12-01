@@ -2,7 +2,9 @@ name: PDF interaction browsers
 
 on:
   push:
-    branches: [feature/pdf-links-and-text]
+    branches: [main, feature/pdf-links-and-text]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read

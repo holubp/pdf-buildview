@@ -62,7 +62,7 @@ rather than opening `index.html` through `file://`.
 | Copy PDF text | In **Read**, drag across text or long-press and adjust selection handles, then use the browser’s Copy command |
 | Follow a PDF reference | In **Read**, click or tap an internal link, or focus it with **Tab** and press **Enter** |
 | Open a web link | In **Read**, activate the link, review the full HTTP(S) address, and choose **Open in new tab** or **Cancel** |
-| Zoom | Dropdown, **+ / -**, or two-finger pinch |
+| Zoom | Dropdown, **+ / -**, or two-finger pinch. The display scales up even when its bitmap reaches the memory limit. |
 | Coordinate units | **Units** dropdown: **cm** (default), **mm**, **in** |
 | Move crosshair | Mouse, or **Alt+Arrow** in one CSS-pixel increments |
 | Copy coordinates | Click with **Auto-copy** checked |
@@ -72,7 +72,7 @@ rather than opening `index.html` through `file://`.
 
 **P/N**, **Page Up/Page Down**, and **Home/End** navigate the PDF while
 dropdowns, buttons, or checkboxes retain focus. Arrow keys still change a focused
-dropdown option. Text editing keeps its usual shortcuts.
+dropdown option. Text editing and Ctrl+Shift+Arrow keep their usual shortcuts.
 
 Internal links keep your zoom and scroll to their destination. Sidebar bookmarks go
 to the destination page. If a link has an invalid destination, the viewer reports

@@ -10,7 +10,7 @@ optional server PDF source.
 - `index.html` defines controls, canvases, help, and separate reload/copy status
   elements below the page.
 - `viewer.mjs` connects browser events and PDF.js. It renders into a detached
-  canvas before copying a successful candidate to the visible canvas.
+  canvas before installing it inside the stable page input surface.
 - `viewer-core.mjs` owns source reading, the replacement queue, source/epoch guards,
   automatic-refresh ticks, and physical-unit formatting. UI callbacks are injected
   so tests can exercise state transitions without browser dependencies.
@@ -41,6 +41,15 @@ fixture screenshots on failure. Physical touch input, the OS file chooser,
 native Windows sharing and Cygwin remain device or platform checks.
 
 ## Invariants and failure handling
+
+The main page bitmap is limited to 4096 pixels per side and 8,388,608 pixels
+total. CSS dimensions and coordinate calculations use the requested zoom.
+Very large zooms may look less sharp. The viewer publishes the rendered canvas
+itself and releases retired bitmaps. The crosshair uses CSS.
+
+Server auto-refresh polls metadata once a second. Failed reads of the same stable
+version retry after 4, 8, 16, then at most 30 seconds. A new version is eligible on
+the next poll, and manual R bypasses the delay.
 
 Read mode extracts text and annotations independently. A failed layer leaves the
 canvas and the other layer usable. A failed reload retains both layers and any

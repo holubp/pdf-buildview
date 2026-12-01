@@ -118,7 +118,7 @@ export class ReloadController {
       const view = this.getView();
       if (!retain) Object.assign(view, { page: 1, x: 0, y: 0, containerX: 0, containerY: 0 });
       candidate = await this.prepare(bytes, view);
-      if (!current()) { await candidate.destroy?.(); return false; }
+      if (!current()) { await this.dispose(candidate); return false; }
       // Account for scrolling while PDF.js parsed/rendered the staged candidate.
       if (retain) {
         const latest = this.getView();
@@ -146,6 +146,7 @@ export class ReloadController {
   }
 
   async dispose(candidate) {
+    candidate.release?.();
     try { await candidate.destroy?.(); } catch { /* A retired worker cannot invalidate the active document. */ }
   }
 
@@ -154,16 +155,20 @@ export class ReloadController {
     const current = () => epoch === this.epoch && (!guard || guard());
     return this.enqueue(async () => {
       if (!this.active || !current()) return false;
+      let candidate;
       try {
         const before = this.getView();
         const view = { ...before, ...(typeof change === 'function' ? change(before) : change) };
-        const candidate = await this.prepare(this.active.bytes, view, this.active);
-        if (!current()) return false;
+        view.page = Math.min(Math.max(1, view.page), this.active.doc?.numPages ?? Infinity);
+        if (!view.linkDestination && Object.keys(before).every(key => before[key] === view[key])) return true;
+        candidate = await this.prepare(this.active.bytes, view, this.active);
+        if (!current()) { candidate.release?.(); return false; }
         this.commit(candidate, view);
         this.active = { ...candidate, bytes: this.active.bytes };
         // Navigating the retained document must not hide a failed-reload warning.
         return true;
       } catch (error) {
+        candidate?.release?.();
         if (!guard || current()) reportError(`Could not display this page: ${error.message}`);
         return false;
       }
@@ -173,8 +178,8 @@ export class ReloadController {
 
 /** One tick at a time; the DOM layer owns the one-second timer. */
 export class AutoRefresh {
-  constructor(controller, metadata, report) {
-    Object.assign(this, { controller, metadata, report });
+  constructor(controller, metadata, report, now = () => performance.now()) {
+    Object.assign(this, { controller, metadata, report, now });
     this.enabled = false;
     this.generation = 0;
     this.busy = false;
@@ -194,7 +199,17 @@ export class AutoRefresh {
       if (!status.ready) {
         this.report('Reload pending: PDF is unavailable or still being written. Keeping the last readable PDF; waiting to retry.');
       } else if (status.version !== c.version) {
-        await c.reload({ guard: current });
+        const failure = this.failure;
+        const repeated = failure?.source === source && failure.epoch === epoch &&
+          failure.version === status.version;
+        if (repeated && this.now() < failure.until) return;
+        const loaded = await c.reload({ guard: current });
+        if (!current()) return;
+        const delay = repeated ? Math.min(failure.delay * 2, 30000) : 4000;
+        this.failure = loaded || c.lastBusy ? null :
+          { source, epoch, version: status.version, delay, until: this.now() + delay };
+      } else {
+        this.failure = null;
       }
     } catch (error) {
       if (current()) this.report(`Reload failed: ${error.message}. Keeping the last readable PDF; waiting to retry.`);
