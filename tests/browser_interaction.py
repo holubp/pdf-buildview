@@ -133,14 +133,17 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
         const spans = [...document.querySelectorAll('.textLayer span')];
         function edge(span, right) {
           const box = span.getBoundingClientRect();
-          return [Math.round(right ? box.right + 3 : box.left + 1), Math.round((box.top + box.bottom)/2)];
+          return [Math.round(right ? box.right - 1 : box.left + 2), Math.round((box.top + box.bottom)/2)];
         }
-        return [edge(spans[0], false), edge(spans[1], true)];
+        return [edge(spans[0], false), edge(spans[1], false), edge(spans[1], true)];
     """)
+    hits = browser.execute_script("return arguments[0].map(([x,y]) => document.elementFromPoint(x,y)?.textContent)", points)
+    assert hits == ["First line of text.", "Second line of text.", "Second line of text."], (points, hits)
     drag = ActionChains(browser)
     drag.w3c_actions.pointer_action.move_to_location(*points[0])
     drag.click_and_hold()
     drag.w3c_actions.pointer_action.move_to_location(*points[1])
+    drag.w3c_actions.pointer_action.move_to_location(*points[2])
     drag.release().perform()
     selection = browser.execute_script("return getSelection().toString()")
     assert "First line of text." in selection and "Second line of text." in selection, repr(selection)
