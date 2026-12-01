@@ -51,6 +51,8 @@ class Element {
     return event;
   }
   click() { this.clicked = true; }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.clearFocus(); }
   getContext() { return this.context; }
   getBoundingClientRect() { return { left: 10, top: 20, width: parseFloat(this.style.width || 300) + 4, height: parseFloat(this.style.height || 300) + 4 }; }
   get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
@@ -64,7 +66,8 @@ class Element {
     return this === this.ownerDocument?.body || Boolean(this.parentElement?.isConnected);
   }
   get isVisible() {
-    return this.isConnected && !this.hidden && (this.parentElement?.isVisible ?? true);
+    return this.isConnected && !this.hidden && (this.tagName !== 'DIALOG' || this.open) &&
+      (this.parentElement?.isVisible ?? true);
   }
   get hidden() { return this._hidden; }
   set hidden(value) {
@@ -121,13 +124,15 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   for (const id of ['linkStatus', 'modeSelect', 'pageSurface', 'navigationColumn', 'navigationResize', 'thumbnailsToggle', 'thumbnailsPanel',
     'thumbnailsViewport', 'thumbnailsRows', 'thumbnailsStatus', 'bookmarksToggle',
-    'bookmarksPanel', 'bookmarksList', 'bookmarksStatus']) {
+    'bookmarksPanel', 'bookmarksList', 'bookmarksStatus', 'externalLinkDialog', 'externalLinkTitle',
+    'externalLinkUrl', 'externalLinkCancel', 'externalLinkOpen']) {
     if (html.includes(`id="${id}"`)) nodes[id] = new Element(id);
   }
   for (const [id, element] of Object.entries(nodes)) {
     const [, tag, attributes] = html.match(new RegExp(`<(\\w+)([^>]* id="${id}"[^>]*)>`));
     element.tagName = tag.toUpperCase();
     element.type = attributes.match(/\btype="([^"]+)"/)?.[1] || { button: 'submit', select: 'select-one' }[tag] || '';
+    if (tag === 'dialog') element.open = false;
     element.hidden = /\bhidden(?:\s|$)/.test(attributes);
     for (const [, name, value] of attributes.matchAll(/\s((?:aria-[\w-]+)|role|tabindex)="([^"]+)"/g)) {
       element.setAttribute(name, value);
@@ -156,12 +161,16 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
   nodes.thumbnailsPanel.append(nodes.thumbnailsStatus, nodes.thumbnailsViewport);
   nodes.thumbnailsViewport.append(nodes.thumbnailsRows);
   nodes.bookmarksPanel.append(nodes.bookmarksStatus, nodes.bookmarksList);
+  nodes.externalLinkDialog?.append(nodes.externalLinkTitle, nodes.externalLinkUrl,
+    nodes.externalLinkCancel, nodes.externalLinkOpen);
   doc.getElementById = id => nodes[id];
   doc.createElement = name => owned(new Element('', name.toUpperCase()));
   if (nodes.thumbnailsViewport) nodes.thumbnailsViewport.clientHeight = 576;
   const timers = new Map(); let timerId = 0, intervalId;
   const win = new Element();
+  const opened = [];
   Object.assign(win, { innerWidth, innerHeight: 900, devicePixelRatio: dpr, scrollX: 31, scrollY: 419,
+    open(...args) { opened.push(args); },
     scrollTo(x, y) { this.scrollX = x; this.scrollY = y; },
     scrollBy(x, y) { this.scrollX += x; this.scrollY += y; },
     setTimeout(fn) {
@@ -237,7 +246,7 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
     return pdfResponse ? pdfResponse(response) : response;
   };
   const app = createViewer({ pdfjsLib, doc, win, nav, fetcher });
-  return { app, nodes, doc, win, copied, documents, renders, timers, requests, pageReads, outlineReads, textRequests, textCancellations,
+  return { app, nodes, doc, win, copied, opened, documents, renders, timers, requests, pageReads, outlineReads, textRequests, textCancellations,
     async setMode(mode) {
       assert.ok(nodes.modeSelect, 'mode control is missing');
       nodes.modeSelect.value = mode;
@@ -2004,3 +2013,221 @@ for (const change of ['mode round trip', 'page commit']) {
     assert.equal(h.copied.length, 1);
   });
 }
+
+const externalUrl = 'https://example.invalid/a%20b?paper=one&view=full#methods';
+const externalAnnotation = link([10, 340, 80, 390], undefined, {
+  url: 'HTTPS://EXAMPLE.INVALID:443/a b?paper=one&view=full#methods',
+  unsafeUrl: 'HTTPS://EXAMPLE.INVALID:443/a b?paper=one&view=full#methods',
+});
+
+async function externalLinkViewer(options = {}) {
+  const h = setup({ annotations: () => [externalAnnotation], ...options });
+  await h.app.ready;
+  if (!options.server) await h.choose();
+  await h.setMode('read');
+  await flush();
+  return h;
+}
+
+async function showExternalLink(h) {
+  const [invoker] = linksIn(h.nodes.pageSurface);
+  assert.ok(invoker, 'a validated web annotation should have a focusable link control');
+  invoker.focus();
+  await invoker.emit('click', { detail: 0, button: 0 });
+  assert.equal(h.nodes.externalLinkDialog?.open, true);
+  return invoker;
+}
+
+test('a Read pointer click shows the canonical external URL with Cancel focused and no side effects', async () => {
+  const h = await externalLinkViewer();
+  await tap(h.nodes.canvasWrapper, 30, 30);
+  const { externalLinkDialog, externalLinkTitle, externalLinkUrl, externalLinkCancel, pageSurface } = h.nodes;
+  assert.equal(externalLinkDialog?.open, true);
+  assert.equal(externalLinkDialog.tagName, 'DIALOG');
+  assert.equal(externalLinkDialog.getAttribute('aria-labelledby'), externalLinkTitle.id);
+  assert.equal(externalLinkDialog.getAttribute('aria-describedby'), externalLinkUrl.id);
+  assert.equal(externalLinkUrl.textContent, externalUrl);
+  assert.equal(externalLinkUrl.children.length, 0);
+  assert.equal(h.doc.activeElement, externalLinkCancel);
+  const [control] = linksIn(pageSurface);
+  assert.equal(control.tagName, 'BUTTON');
+  assert.equal(control.getAttribute('href'), null);
+  assert.equal(control.getAttribute('formaction'), null);
+  assert.equal(control.getAttribute('ping'), null);
+  assert.deepEqual(h.opened, []);
+  assert.deepEqual(h.copied, []);
+  assert.equal(h.requests.some(({ url }) => url === externalUrl), false);
+});
+
+test('secondary and modified clicks and the context menu cannot bypass the modal', async () => {
+  const h = await externalLinkViewer();
+  const [invoker] = linksIn(h.nodes.pageSurface);
+  assert.ok(invoker);
+  const target = h.nodes.canvasWrapper;
+  await tap(target, 30, 30, { button: 1 });
+  await tap(target, 30, 30, { button: 2 });
+  for (const modifier of ['ctrlKey', 'metaKey', 'shiftKey', 'altKey']) {
+    await tap(target, 30, 30, { [modifier]: true });
+    await invoker.emit('click', { detail: 0, button: 0, [modifier]: true });
+  }
+  await invoker.emit('click', { detail: 0, button: 1 });
+  await invoker.emit('contextmenu', { button: 2 });
+  assert.equal(h.nodes.externalLinkDialog.open, false);
+  assert.deepEqual(h.opened, []);
+  assert.deepEqual(h.copied, []);
+  assert.equal(h.requests.some(({ url }) => url === externalUrl), false);
+});
+
+test('rejected external destinations cannot become controls, navigate or trigger a request', async () => {
+  const h = await externalLinkViewer({ annotations: () => [
+    ...['mailto:a@b.invalid', 'javascript:void(0)', 'ftp://example.invalid/', 'file:///local.pdf',
+      'relative.pdf', '/local.pdf', '//example.invalid/', 'https://', 'https://[invalid]/', 'http:local.pdf',
+      ['https://example.invalid/']]
+      .map(url => ({ ...externalAnnotation, url })),
+    { ...externalAnnotation, url: undefined, unsafeUrl: externalUrl },
+    { ...externalAnnotation, annotationType: 1 },
+    { ...externalAnnotation, dest: fitLink(2) },
+    { ...externalAnnotation, action: 'NextPage' },
+    { ...externalAnnotation, resetForm: {} },
+    { ...externalAnnotation, setOCGState: {} },
+    { ...externalAnnotation, attachment: {} },
+    link([10, 340, 80, 390], fitLink(2), { attachment: {} }),
+  ] });
+  assert.equal(linksIn(h.nodes.pageSurface).length, 0);
+  await tap(h.nodes.canvasWrapper, 30, 30);
+  assert.equal(h.nodes.externalLinkDialog?.open, false);
+  assert.deepEqual(h.opened, []);
+  assert.deepEqual(h.copied, []);
+  assert.deepEqual(h.requests.map(({ url }) => url), ['/api/source']);
+  assert.equal(h.app.controller.active.page, 1);
+});
+
+test('Cancel restores the visible external link without opening a tab', async () => {
+  const h = await externalLinkViewer();
+  const invoker = await showExternalLink(h);
+  await h.nodes.externalLinkCancel.emit('click');
+  assert.equal(h.nodes.externalLinkDialog.open, false);
+  assert.equal(h.doc.activeElement, invoker);
+  assert.deepEqual(invoker.focusOptions, { preventScroll: true });
+  assert.deepEqual(h.opened, []);
+});
+
+test('Escape dismisses an external link prompt and normal viewer keys leave an open prompt alone', async () => {
+  const h = await externalLinkViewer();
+  const invoker = await showExternalLink(h);
+  const initialRequests = [...h.requests];
+  for (const key of ['n', 'Home', 'End', 'PageDown', 'r', 'h', '+']) await h.key(key);
+  assert.equal(h.app.controller.active.page, 1);
+  assert.equal(h.nodes.zoomSelect.value, '1.5');
+  assert.notEqual(h.nodes.helpOverlay.style.display, 'flex');
+  assert.deepEqual(h.requests, initialRequests);
+  assert.equal(h.nodes.externalLinkDialog.open, true);
+  assert.equal((await h.key('Escape')).defaultPrevented, true);
+  assert.equal(h.nodes.externalLinkDialog.open, false);
+  assert.equal(h.doc.activeElement, invoker);
+  assert.deepEqual(h.opened, []);
+});
+
+test('a native dialog cancel request dismisses the external link and restores focus', async () => {
+  const h = await externalLinkViewer();
+  const invoker = await showExternalLink(h);
+  assert.equal((await h.nodes.externalLinkDialog.emit('cancel')).defaultPrevented, true);
+  assert.equal(h.nodes.externalLinkDialog.open, false);
+  assert.equal(h.doc.activeElement, invoker);
+  assert.deepEqual(h.opened, []);
+});
+
+test('confirm opens the displayed URL synchronously in a separate isolated tab', async () => {
+  const h = await externalLinkViewer();
+  h.nodes.zoomSelect.value = '2.0';
+  await h.nodes.zoomSelect.emit('change');
+  await flush();
+  const before = h.app.controller.active;
+  const invoker = await showExternalLink(h);
+  const { externalLinkOpen, externalLinkDialog, externalLinkUrl } = h.nodes;
+  const { finished } = externalLinkOpen.dispatch('click');
+  assert.equal(externalLinkUrl.textContent, '');
+  assert.deepEqual(h.opened, [[externalUrl, '_blank', 'noopener,noreferrer']]);
+  await finished;
+  assert.equal(externalLinkDialog.open, false);
+  assert.equal(h.doc.activeElement, invoker);
+  assert.equal(h.app.controller.active, before);
+  assert.equal(h.nodes.zoomSelect.value, '2.0');
+  assert.deepEqual(h.copied, []);
+});
+
+test('double confirmation consumes the external link only once', async () => {
+  const h = await externalLinkViewer();
+  await showExternalLink(h);
+  const confirm = h.nodes.externalLinkOpen;
+  const first = confirm.dispatch('click');
+  const second = confirm.dispatch('click');
+  await Promise.all([first.finished, second.finished]);
+  assert.deepEqual(h.opened, [[externalUrl, '_blank', 'noopener,noreferrer']]);
+});
+
+test('changing modes invalidates a pending external link and restores focus to Mode', async () => {
+  const h = await externalLinkViewer();
+  const invoker = await showExternalLink(h);
+  await h.setMode('coordinates');
+  assert.equal(h.nodes.externalLinkDialog.open, false);
+  assert.equal(invoker.isConnected, false);
+  assert.equal(h.doc.activeElement, h.nodes.modeSelect);
+  await h.nodes.externalLinkOpen.emit('click');
+  assert.deepEqual(h.opened, []);
+  assert.equal(h.requests.some(({ url }) => url === externalUrl), false);
+});
+
+test('failed replacement retains external confirmation while successful publication invalidates it', async () => {
+  const h = await externalLinkViewer({ server: true });
+  const invoker = await showExternalLink(h);
+  h.setServer('bad-render', 'v2');
+  assert.equal(await h.app.controller.reload(), false);
+  assert.match(h.nodes.reloadStatus.textContent, /Reload failed/);
+  assert.equal(h.nodes.externalLinkDialog.open, true);
+  assert.equal(h.nodes.externalLinkUrl.textContent, externalUrl);
+  assert.equal(invoker.isConnected, true);
+  h.setServer('replacement', 'v3');
+  assert.equal(await h.app.controller.reload(), true);
+  assert.equal(h.nodes.externalLinkDialog.open, false);
+  assert.equal(invoker.isConnected, false);
+  assert.equal(h.doc.activeElement, h.nodes.modeSelect);
+  await h.nodes.externalLinkOpen.emit('click');
+  await invoker.emit('click', { detail: 0, button: 0 });
+  assert.deepEqual(h.opened, []);
+  assert.equal(h.requests.some(({ url }) => url === externalUrl), false);
+});
+
+test('disposal closes and invalidates an external confirmation', async () => {
+  const h = await externalLinkViewer();
+  const invoker = await showExternalLink(h);
+  h.app.dispose();
+  assert.equal(h.nodes.externalLinkDialog.open, false);
+  assert.equal(invoker.isConnected, false);
+  assert.equal(h.doc.activeElement, h.nodes.modeSelect);
+  await h.nodes.externalLinkOpen.emit('click');
+  assert.deepEqual(h.opened, []);
+  assert.equal(h.requests.some(({ url }) => url === externalUrl), false);
+});
+
+test('HTTP confirmation uses the normalized URL independently of unsafeUrl', async () => {
+  const h = await externalLinkViewer({ annotations: () => [
+    { ...externalAnnotation, url: 'http://example.invalid/resource', unsafeUrl: 'https://different.invalid/' },
+  ] });
+  await showExternalLink(h);
+  assert.equal(h.nodes.externalLinkUrl.textContent, 'http://example.invalid/resource');
+  await h.nodes.externalLinkOpen.emit('click');
+  assert.deepEqual(h.opened, [['http://example.invalid/resource', '_blank', 'noopener,noreferrer']]);
+});
+
+test('publishing a different zoom retires an outstanding external confirmation', async () => {
+  const h = await externalLinkViewer();
+  await showExternalLink(h);
+  h.nodes.zoomSelect.value = '2.0';
+  await h.nodes.zoomSelect.emit('change');
+  assert.equal(h.nodes.externalLinkDialog.open, false);
+  assert.equal(h.doc.activeElement, h.nodes.modeSelect);
+  assert.equal(h.app.controller.active.scale, 2);
+  await h.nodes.externalLinkOpen.emit('click');
+  assert.deepEqual(h.opened, []);
+});

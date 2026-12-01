@@ -61,6 +61,7 @@ rather than opening `index.html` through `file://`.
 | Page interaction | **Mode** dropdown. **Coordinates** (default) measures positions. **Read** enables text selection. |
 | Copy PDF text | In **Read**, drag across text or long-press and adjust selection handles, then use the browser’s Copy command |
 | Follow a PDF reference | In **Read**, click or tap an internal link, or focus it with **Tab** and press **Enter** |
+| Open a web link | In **Read**, activate the link, review the full HTTP(S) address, and choose **Open in new tab** or **Cancel** |
 | Zoom | Dropdown, **+ / -**, or two-finger pinch |
 | Coordinate units | **Units** dropdown: **cm** (default), **mm**, **in** |
 | Move crosshair | Mouse, or **Alt+Arrow** in one CSS-pixel increments |
@@ -75,7 +76,10 @@ dropdown option. Text editing keeps its usual shortcuts.
 
 Internal links keep your zoom and scroll to their destination. Sidebar bookmarks go
 to the destination page. If a link has an invalid destination, the viewer reports
-it and keeps your current view.
+it and keeps your current view. Read supports selecting embedded text on the displayed page. Image-only pages need OCR before their text can be selected.
+
+For a web link, the viewer checks the address locally and displays it as text.
+Confirming opens it in a separate tab with no opener or referrer.
 
 Thumbnails and Bookmarks open independently on the left, with separate scroll
 areas when both panels are open. The shared column starts at 20% of the window
@@ -182,7 +186,7 @@ the old and candidate documents and their rendered pages.
   and automatic-refresh control.
 - `viewer-panels.mjs`: resizable thumbnail and bookmark panels for the displayed PDF.
 - `viewer-page-surface.mjs`: selectable text and link controls for the displayed page.
-- `viewer-links.mjs`: internal destination resolution and link geometry.
+- `viewer-links.mjs`: destination resolution, link geometry, and external URL validation.
 - `run.sh`, `server.py`, `file_snapshot.py`: launcher, fixed-source HTTP server,
   and passive readiness/snapshot handling.
 - `pdfjs/`: vendored PDF.js assets; keep the library and worker versions matched.

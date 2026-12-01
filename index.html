@@ -160,6 +160,19 @@
     #reloadStatus, #copyStatus, #linkStatus:not(:empty) { color: #9c3200; margin-top: 10px; overflow-wrap: anywhere; }
     #coordinates { margin-top:10px; font-size:14px; }
 
+    #externalLinkDialog {
+      box-sizing: border-box;
+      width: min(36rem, calc(100% - 2rem));
+      max-height: calc(100% - 2rem);
+      padding: 1.25rem;
+      border: 1px solid #777;
+      border-radius: 8px;
+    }
+    #externalLinkDialog::backdrop { background: rgb(0 0 0 / 55%); }
+    #externalLinkTitle { margin-top: 0; }
+    #externalLinkUrl { overflow-wrap: anywhere; }
+    .dialogButtons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.75rem; }
+
     #helpOverlay {
       position: fixed; top:0; left:0; width:100%; height:100%;
       background: rgba(0,0,0,0.7);
@@ -241,6 +254,15 @@
     </div>
   </div>
 
+  <dialog id="externalLinkDialog" aria-labelledby="externalLinkTitle" aria-describedby="externalLinkUrl">
+    <h2 id="externalLinkTitle">Open web link?</h2>
+    <p id="externalLinkUrl" dir="ltr"></p>
+    <div class="dialogButtons">
+      <button id="externalLinkCancel" type="button" autofocus>Cancel</button>
+      <button id="externalLinkOpen" type="button">Open in new tab</button>
+    </div>
+  </dialog>
+
   <div id="helpOverlay">
     <div id="helpOverlayContent">
       <h2>Viewer Controls &amp; Hotkeys</h2>
@@ -253,6 +275,8 @@
         <li>Drag the divider or focus it and press Left or Right to resize the panels.</li>
         <li><strong>Mode</strong>: Coordinates measures and copies positions. In Read, drag across or long-press embedded text to select it and use the browser’s Copy command. Pan with one finger.</li>
         <li><strong>PDF references</strong>: In Read, click or tap an internal link, or use Tab and Enter. The link keeps your current zoom.</li>
+        <li><strong>Web links</strong>: In Read, review the full HTTP or HTTPS address and choose Cancel or Open in new tab.</li>
+        <li>Image-only pages remain visible and measurable. Read selects embedded PDF text.</li>
         <li><strong>Move Crosshair</strong>: <kbd>Alt+‹/›/^/ˇ</kbd></li>
         <li><strong>Scroll</strong>: Arrow keys or <kbd>Ctrl+Up/Down</kbd></li>
         <li><strong>Zoom</strong>: <kbd>+</kbd> / <kbd>-</kbd> or dropdown</li>

@@ -1,3 +1,14 @@
+/** Validate the normalized URL from a visible PDF.js link annotation. */
+export function externalWebUrl({ url, dest, action, resetForm, setOCGState, attachment }) {
+  if (dest != null || action != null || resetForm != null || setOCGState != null || attachment != null ||
+      typeof url !== 'string' || !/^https?:\/\/[^/\\]/i.test(url)) return null;
+  try {
+    return new URL(url).href;
+  } catch {
+    return null;
+  }
+}
+
 /** Resolve a named or explicit destination using the caller's validation. */
 export async function resolveDestination(pdf, destination, isValidExplicitDest, current = () => true) {
   if (!current()) return null;

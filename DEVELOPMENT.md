@@ -16,6 +16,9 @@ optional server PDF source.
   so tests can exercise state transitions without browser dependencies.
 - `viewer-panels.mjs` owns the left navigation column, lazily mounted thumbnails,
   and bookmark page resolution for the committed PDF.js document.
+- `viewer-page-surface.mjs` owns the native text layer and link controls for the
+  committed page and viewport. `viewer-links.mjs` resolves destinations, projects
+  annotation regions to CSS pixels, and validates external URLs.
 - `file_snapshot.py` observes the fixed published pathname and captures complete
   bytes. Identity includes device, inode, length, and modification/change times;
   its opaque hash is the version reported with the captured bytes.
@@ -27,6 +30,21 @@ optional server PDF source.
   `cygpath -au` targets Cygwin Python and `-aw` targets native Windows Python.
 
 ## Invariants and failure handling
+
+Read mode extracts text and annotations independently. A failed layer leaves the
+canvas and the other layer usable. A failed reload retains both layers and any
+open external-link prompt. A successful view commit, mode change or disposal
+retires the old layer, focus targets and confirmation. Pointer and keyboard
+activation share the same dispatcher. Only explicit confirmation opens the
+canonical HTTP(S) URL. The modal exposes the address as text and opens the new
+tab synchronously with opener and referrer isolation.
+
+Native testing covers drag and long-press selection, clipboard paste, link
+focus and activation, dialog cancellation and new-tab creation. In Firefox
+and Chrome, confirm that cancel produces zero requests and that a confirmed
+loopback destination has no referrer or opener. Browser launches on the tablet
+require explicit user approval and enough memory. Run local command-line
+checks sequentially and use a separate authorized environment if needed.
 
 The active document owns a whole-file byte snapshot independently of disk and
 HTTP. PDF.js receives a copy because it may transfer/detach that buffer. Keep the

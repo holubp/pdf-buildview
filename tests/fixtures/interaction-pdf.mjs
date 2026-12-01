@@ -6,7 +6,7 @@ export function makePdf({ withText = true } = {}) {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R /Outlines 7 0 R /Names << /Dests 10 0 R >> >>',
     '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /CropBox [10 20 210 320] /Annots [12 0 R 13 0 R 14 0 R 15 0 R 16 0 R] /Resources << ${withText ? '/Font << /F1 11 0 R >>' : ''} >> /Contents 5 0 R >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /CropBox [10 20 210 320] /Annots [12 0 R 13 0 R 14 0 R 15 0 R 16 0 R 17 0 R 18 0 R] /Resources << ${withText ? '/Font << /F1 11 0 R >>' : ''} >> /Contents 5 0 R >>`,
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /CropBox [30 50 230 350] /Rotate 90 /Resources << >> /Contents 6 0 R >>',
     withText ? `<< /Length ${Buffer.byteLength(pageText)} >>\nstream\n${pageText}\nendstream` :
       '<< /Length 0 >>\nstream\n\nendstream',
@@ -21,6 +21,8 @@ export function makePdf({ withText = true } = {}) {
     '<< /Type /Annot /Subtype /Link /Rect [25 187 130 200] /Dest [4 0 R /Fit] >>',
     '<< /Type /Annot /Subtype /Link /Rect [25 166 130 180] /A << /S /GoTo /D [4 0 R /FitR 35 65 110 130] >> >>',
     '<< /Type /Annot /Subtype /Link /Rect [25 146 130 159] /Dest (missing) >>',
+    '<< /Type /Annot /Subtype /Link /Rect [25 121 130 134] /Contents (Example HTTPS link) /A << /S /URI /URI (HTTPS://EXAMPLE.INVALID:443/references?q=paper&view=full#methods) >> >>',
+    '<< /Type /Annot /Subtype /Link /Rect [25 97 130 110] /Contents (Unsupported mail link) /A << /S /URI /URI (mailto:example@example.invalid) >> >>',
   ];
   let data = '%PDF-1.7\n';
   const offsets = [0];

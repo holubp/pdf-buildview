@@ -25,8 +25,11 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   const modeSelect = el('modeSelect'), surfaceHost = el('pageSurface');
   const coordinates = el('coordinates'), copyStatus = el('copyStatus');
   const linkStatus = el('linkStatus');
+  const externalDialog = el('externalLinkDialog'), externalAddress = el('externalLinkUrl');
+  const cancelExternal = el('externalLinkCancel'), openExternal = el('externalLinkOpen');
+  let pendingExternalLink;
   const reportLink = text => { linkStatus.textContent = text; };
-  const surface = createPageSurface({ doc, pdfjsLib, host: surfaceHost, onInternalLink,
+  const surface = createPageSurface({ doc, pdfjsLib, host: surfaceHost, onInternalLink, onExternalLink,
     onFocusLost() { modeSelect.focus({ preventScroll: true }); } });
   let mode = 'coordinates', viewGeneration = 0, coordinatePinch, pointerView;
   modeSelect.value = mode;
@@ -45,6 +48,38 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   const report = text => { el('reloadStatus').textContent = text; };
   const getView = () => ({ page, scale, x: win.scrollX, y: win.scrollY,
     containerX: container.scrollLeft, containerY: container.scrollTop });
+
+  function onExternalLink(url, invoker) {
+    if (pendingExternalLink || disposed || mode !== 'read') return;
+    pendingExternalLink = { url, invoker, generation: viewGeneration };
+    externalAddress.textContent = url;
+    externalDialog.showModal();
+    cancelExternal.focus({ preventScroll: true });
+  }
+
+  function closeExternalLink() {
+    if (!pendingExternalLink) return;
+    const { invoker, generation } = pendingExternalLink;
+    pendingExternalLink = null;
+    externalDialog.close();
+    externalAddress.textContent = '';
+    const target = generation === viewGeneration && invoker.isConnected ? invoker : modeSelect;
+    target.focus({ preventScroll: true });
+  }
+
+  listen(cancelExternal, 'click', closeExternalLink);
+  listen(externalDialog, 'cancel', event => {
+    event.preventDefault();
+    closeExternalLink();
+  });
+  listen(openExternal, 'click', () => {
+    const pending = pendingExternalLink;
+    if (!pending || !externalDialog.open) return;
+    closeExternalLink();
+    if (!disposed && mode === 'read' && pending.generation === viewGeneration && pending.invoker.isConnected) {
+      win.open(pending.url, '_blank', 'noopener,noreferrer');
+    }
+  });
 
   async function prepare(bytes, view, existing = null) {
     let task, pdf;
@@ -161,6 +196,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     surfaceHost.style.height = `${cssHeight}px`;
     reportLink('');
     surface.setPage({ pdf: candidate.doc, pdfPage: candidate.pdfPage, viewport: candidate.viewport });
+    closeExternalLink();
     syncZoom();
     el('pageIndicator').textContent = `Page ${page} / ${candidate.doc.numPages}`;
     if (hasCrosshair) updateOverlays(lastX, lastY);
@@ -272,6 +308,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     coordinates.style.visibility = copyStatus.style.visibility = mode === 'read' ? 'hidden' : '';
     linkStatus.style.visibility = mode === 'read' ? '' : 'hidden';
     surface.setMode(mode);
+    closeExternalLink();
   });
   listen(unitSelect, 'change', () => { if (hasCrosshair) updateOverlays(lastX, lastY); });
   listen(wrapper, 'click', async event => {
@@ -361,6 +398,10 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   listen(el('helpBtn'), 'click', () => { help.style.display = 'flex'; });
   listen(help, 'click', () => { help.style.display = 'none'; });
   listen(doc, 'keydown', event => {
+    if (pendingExternalLink) {
+      if (event.key === 'Escape') { event.preventDefault(); closeExternalLink(); }
+      return;
+    }
     if (event.key === 'Escape') { help.style.display = 'none'; event.preventDefault(); return; }
     const key = event.key?.toLowerCase();
     const letter = key === 'p' || key === 'n';
@@ -510,12 +551,13 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   })();
   return { controller, poll, ready,
     dispose() {
-      disposed = true; selectionIntent++;
+      disposed = true; selectionIntent++; viewGeneration++;
       cancelInitialRetry?.();
       syncAutoRefresh(); win.clearInterval(interval); win.clearTimeout(copyTimeout);
       for (const remove of listeners) remove();
       controller.epoch++; controller._abort?.abort();
       surface.dispose();
+      closeExternalLink();
       panels.dispose();
       if (controller.active) void controller.dispose(controller.active);
     } };

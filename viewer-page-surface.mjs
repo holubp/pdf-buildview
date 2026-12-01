@@ -1,12 +1,12 @@
 /** Own the optional text and link layers for the exact committed page and viewport. */
-import { annotationRegions } from './viewer-links.mjs';
+import { annotationRegions, externalWebUrl } from './viewer-links.mjs';
 
 const CLICK_SLOP = 8;
 const LONG_PRESS_MS = 500;
 // PDF annotation flags: Invisible, Hidden, NoView.
 const NON_DISPLAY_FLAGS = 1 | 2 | 32;
 
-export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onFocusLost }) {
+export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onExternalLink, onFocusLost }) {
   let page = null, mode = 'coordinates', current = null, press = null, release = null;
 
   function pageHasSelection() {
@@ -36,6 +36,7 @@ export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onFocus
 
   function activateLink(link) {
     if (current !== link.view) return;
+    if (link.url) return onExternalLink(link.url, link.control);
     return onInternalLink(link.destination);
   }
 
@@ -130,15 +131,17 @@ export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onFocus
         if (annotation.annotationType !== pdfjsLib.AnnotationType.LINK ||
             annotation.annotationFlags & NON_DISPLAY_FLAGS || annotation.hidden || annotation.noHTML) continue;
         const destination = annotation.dest;
-        if (annotation.url || annotation.unsafeUrl || annotation.action ||
-            !(Array.isArray(destination) || typeof destination === 'string')) continue;
+        const url = externalWebUrl(annotation);
+        if (!url && (annotation.url != null || annotation.unsafeUrl != null || annotation.action != null ||
+            annotation.resetForm != null || annotation.setOCGState != null || annotation.attachment != null ||
+            !(Array.isArray(destination) || typeof destination === 'string'))) continue;
         const regions = annotationRegions(annotation, viewport);
         if (!regions.length) continue;
 
         const control = doc.createElement('button');
         control.type = 'button';
         control.setAttribute('role', 'link');
-        control.setAttribute('aria-label', annotation.contentsObj?.str?.trim() || `PDF reference ${links.length + 1}`);
+        control.setAttribute('aria-label', annotation.contentsObj?.str?.trim() || `${url ? 'Web link' : 'PDF reference'} ${links.length + 1}`);
         control.className = 'pageLink';
         const [first] = regions;
         Object.assign(control.style, {
@@ -154,10 +157,10 @@ export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onFocus
           });
           control.append(focusRegion);
         }
-        const link = { view, control, destination, regions };
+        const link = { view, control, destination, url, regions };
         links.push(link);
         control.addEventListener('click', event => {
-          if (event.detail === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+          if (event.detail === 0 && !(event.button > 0) && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
             return activateLink(link);
           }
         });

@@ -79,7 +79,7 @@ test('real link annotations resolve named, direct and indirect destinations in r
     const doc = await task.promise;
     const first = await doc.getPage(1);
     const links = await first.getAnnotations({ intent: 'display' });
-    assert.equal(links.length, 5);
+    assert.equal(links.length, 7);
     const { resolvePdfDestination, destinationViewportTarget, annotationRegions } =
       await import('../viewer-links.mjs');
     const resolve = dest => resolvePdfDestination(doc, dest, pdfjs.isValidExplicitDest);
@@ -119,6 +119,24 @@ test('real link annotations resolve named, direct and indirect destinations in r
     assert.equal(await resolve([0, { name: 'XYZ' }, Infinity, 270, null]), null);
     assert.equal(await resolve([0, { name: 'FitR' }, 1, 2, 1, 3]), null);
     assert.equal(await resolve([0, { name: 'FitR' }, 4, 2, 1, 3]), null);
+  } finally {
+    await task.destroy();
+  }
+});
+
+test('real link annotations expose both URL fields and only the HTTPS address is accepted', async () => {
+  const task = pdfjs.getDocument({ data: makePdf(), stopAtErrors: true });
+  try {
+    const doc = await task.promise;
+    const links = await (await doc.getPage(1)).getAnnotations({ intent: 'display' });
+    const web = links.find(annotation => annotation.contentsObj.str === 'Example HTTPS link');
+    const mail = links.find(annotation => annotation.contentsObj.str === 'Unsupported mail link');
+    assert.equal(web.unsafeUrl, 'HTTPS://EXAMPLE.INVALID:443/references?q=paper&view=full#methods');
+    assert.equal(mail.url, 'mailto:example@example.invalid');
+    const policy = await import('../viewer-links.mjs');
+    assert.equal(typeof policy.externalWebUrl, 'function', 'the viewer needs a separate URL policy');
+    assert.equal(policy.externalWebUrl(web), 'https://example.invalid/references?q=paper&view=full#methods');
+    assert.equal(policy.externalWebUrl(mail), null);
   } finally {
     await task.destroy();
   }
