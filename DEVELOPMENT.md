@@ -29,6 +29,17 @@ optional server PDF source.
 - `run.sh` preserves argument boundaries and caller-relative paths. Under Cygwin,
   `cygpath -au` targets Cygwin Python and `-aw` targets native Windows Python.
 
+## Hosted browser verification
+
+The PDF interaction workflow runs the Node and Python checks once, then runs
+Chrome and Firefox separately on GitHub Ubuntu runners under Xvfb. The Selenium
+client is installed only on the runner. The browser check uses a synthetic PDF
+and loopback servers for fixed-source and file-input loads, native mouse and
+keyboard selection and copying, internal destinations, confirmation and tab
+isolation, and corrupt-reload recovery. The jobs log browser versions and retain
+fixture screenshots on failure. Physical touch input, the OS file chooser,
+native Windows sharing and Cygwin remain device or platform checks.
+
 ## Invariants and failure handling
 
 Read mode extracts text and annotations independently. A failed layer leaves the

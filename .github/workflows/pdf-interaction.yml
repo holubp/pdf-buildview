@@ -1,0 +1,59 @@
+name: PDF interaction browsers
+
+on:
+  push:
+    branches: [feature/pdf-links-and-text]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pdf-interaction-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          node --version
+          node --test --test-concurrency=1 tests/*.test.mjs
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
+          sh -n run.sh
+          for module in viewer*.mjs tests/fixtures/interaction-pdf.mjs; do node --check "$module"; done
+          python3 -m py_compile server.py file_snapshot.py tests/browser_interaction.py
+          git -c core.whitespace=cr-at-eol diff --check 6b38dc3 HEAD
+
+  browsers:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, firefox]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install test client on runner
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pdf-browser-env"
+          "$RUNNER_TEMP/pdf-browser-env/bin/pip" install 'selenium==4.38.0'
+      - name: Exercise trusted browser interactions
+        env:
+          PDF_BROWSER: ${{ matrix.browser }}
+        run: |
+          xvfb-run -a "$RUNNER_TEMP/pdf-browser-env/bin/python" tests/browser_interaction.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: pdf-interaction-${{ matrix.browser }}-failure
+          path: ${{ runner.temp }}/pdf-browser-failure
+          if-no-files-found: ignore
+          retention-days: 5

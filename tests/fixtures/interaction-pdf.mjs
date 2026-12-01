@@ -1,8 +1,11 @@
 import { writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
-export function makePdf({ withText = true } = {}) {
-  const pageText = 'BT /F1 16 Tf 25 275 Td (First line of text.) Tj 0 -22 Td (Second line of text.) Tj ET';
+export function makePdf({
+  withText = true, firstLine = 'First line of text.',
+  webUrl = 'HTTPS://EXAMPLE.INVALID:443/references?q=paper&view=full#methods', samePageY = 270,
+} = {}) {
+  const pageText = `BT /F1 16 Tf 25 275 Td (${firstLine}) Tj 0 -22 Td (Second line of text.) Tj ET`;
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R /Outlines 7 0 R /Names << /Dests 10 0 R >> >>',
     '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
@@ -16,12 +19,12 @@ export function makePdf({ withText = true } = {}) {
     '<< /Title (Second) /Parent 8 0 R /Dest (secondPage) >>',
     '<< /Names [(secondLine) [4 0 R /FitH 260] (secondPage) [1 /Fit]] >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-    '<< /Type /Annot /Subtype /Link /Rect [24 247 150 288] /QuadPoints [24 288 150 288 24 273 150 273 24 266 150 266 24 247 150 247] /Dest [0 /XYZ 40 270 3] >>',
+    `<< /Type /Annot /Subtype /Link /Rect [24 247 150 288] /QuadPoints [24 288 150 288 24 273 150 273 24 266 150 266 24 247 150 247] /Dest [0 /XYZ 40 ${samePageY} 3] >>`,
     '<< /Type /Annot /Subtype /Link /Rect [25 210 130 222] /Dest (secondLine) >>',
     '<< /Type /Annot /Subtype /Link /Rect [25 187 130 200] /Dest [4 0 R /Fit] >>',
     '<< /Type /Annot /Subtype /Link /Rect [25 166 130 180] /A << /S /GoTo /D [4 0 R /FitR 35 65 110 130] >> >>',
     '<< /Type /Annot /Subtype /Link /Rect [25 146 130 159] /Dest (missing) >>',
-    '<< /Type /Annot /Subtype /Link /Rect [25 121 130 134] /Contents (Example HTTPS link) /A << /S /URI /URI (HTTPS://EXAMPLE.INVALID:443/references?q=paper&view=full#methods) >> >>',
+    `<< /Type /Annot /Subtype /Link /Rect [25 121 130 134] /Contents (Example HTTPS link) /A << /S /URI /URI (${webUrl}) >> >>`,
     '<< /Type /Annot /Subtype /Link /Rect [25 97 130 110] /Contents (Unsupported mail link) /A << /S /URI /URI (mailto:example@example.invalid) >> >>',
   ];
   let data = '%PDF-1.7\n';
