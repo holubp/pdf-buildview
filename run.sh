@@ -17,14 +17,20 @@ fi
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 server_path=$script_dir/server.py
 port=8000
+verbose=false
+debug=false
 pdf=
 have_pdf=false
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --help|-h)
-            echo 'Usage: sh run.sh [--port PORT] [--] [PDF]'
+            echo 'Usage: sh run.sh [-v|--verbose] [-d|--debug] [--port PORT] [--] [PDF]'
+            echo '  -v, --verbose  Show HTTP requests and responses.'
+            echo '  -d, --debug    Also show browser rendering diagnostics in the terminal.'
             echo 'Python 3 required. Set PYTHON to select an interpreter executable.'
             exit 0 ;;
+        -v|--verbose) verbose=true; shift ;;
+        -d|--debug) debug=true; shift ;;
         --port)
             [ "$#" -ge 2 ] || { echo '--port requires a value' >&2; exit 2; }
             port=$2
@@ -49,8 +55,8 @@ case $(uname -s) in
         server_path=$(cygpath "$path_mode" -- "$server_path")
         if [ "$have_pdf" = true ]; then pdf=$(cygpath "$path_mode" -- "$pdf"); fi ;;
 esac
-if [ "$have_pdf" = true ]; then
-    exec "$python_bin" "$server_path" --port "$port" -- "$pdf"
-else
-    exec "$python_bin" "$server_path" --port "$port"
-fi
+set -- "$server_path" --port "$port"
+if [ "$verbose" = true ]; then set -- "$@" --verbose; fi
+if [ "$debug" = true ]; then set -- "$@" --debug; fi
+if [ "$have_pdf" = true ]; then set -- "$@" -- "$pdf"; fi
+exec "$python_bin" "$@"

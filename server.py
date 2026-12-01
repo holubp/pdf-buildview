@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from file_snapshot import PDFSource, NotReady
 
 ROOT = Path(__file__).resolve().parent
+DEBUG_LIMIT = 2048
 ASSETS = {'/': 'index.html', '/index.html': 'index.html',
           '/viewer.mjs': 'viewer.mjs', '/viewer-core.mjs': 'viewer-core.mjs',
           '/viewer-panels.mjs': 'viewer-panels.mjs',
@@ -22,10 +23,48 @@ for name in ('pdf.mjs', 'pdf.worker.mjs', 'pdf.sandbox.mjs'):
 class ViewerHandler(BaseHTTPRequestHandler):
     """Serve only application assets and the server-configured PDF pathname."""
 
-    def log_message(self, *args):
-        """Suppress routine request logs so polling does not fill the terminal."""
-        # Polling once per second should not fill the terminal with access logs.
-        pass
+    def log_message(self, format, *args):
+        """Show requests in verbose mode, omitting routine source polling."""
+        if self.server.verbose and getattr(self, 'path', None) not in ('/api/source', '/api/debug'):
+            print('[http]', json.dumps(format % args), file=sys.stderr, flush=True)
+
+    def valid_host(self):
+        """Return whether the request names one of this server's loopback hosts."""
+        allowed = {f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}'}
+        if self.server.server_port == 80:
+            allowed.update({'127.0.0.1', 'localhost'})
+        return self.headers.get('Host') in allowed
+
+    def do_POST(self):
+        """Accept a bounded browser trace from the same origin in debug mode."""
+        if not self.valid_host():
+            self.reply(403, b'Use the printed localhost URL.')
+            return
+        if not self.server.debug or self.path != '/api/debug':
+            self.reply(404, b'Unknown resource')
+            return
+        if self.headers.get('Origin') != 'http://' + self.headers['Host']:
+            self.reply(403, b'Browser diagnostics require a same-origin request')
+            return
+        if self.headers.get_content_type() != 'application/json':
+            self.reply(415, b'Browser diagnostics require JSON')
+            return
+        try:
+            size = int(self.headers.get('Content-Length', '0'))
+            if size > DEBUG_LIMIT:
+                self.reply(413, b'Browser trace exceeds size limit')
+                return
+            if size < 1:
+                raise ValueError('Missing message')
+            self.connection.settimeout(2)
+            payload = json.loads(self.rfile.read(size))
+            if not isinstance(payload, dict) or not isinstance(payload.get('message'), str) or not payload['message']:
+                raise ValueError('Missing message')
+        except (ValueError, OSError, RecursionError):
+            self.reply(400, b'Invalid browser trace')
+            return
+        print('[viewer]', json.dumps(payload['message'], ensure_ascii=True), file=sys.stderr, flush=True)
+        self.reply(204, b'')
 
     def reply(self, code, data, content_type='text/plain; charset=utf-8', **headers):
         """Send an uncached response, tolerating a disconnected browser.
@@ -51,10 +90,7 @@ class ViewerHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         """Serve allowed assets/API routes with errors for unknown or busy sources."""
-        allowed_hosts = {f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}'}
-        if self.server.server_port == 80:
-            allowed_hosts.update({'127.0.0.1', 'localhost'})
-        if self.headers.get('Host') not in allowed_hosts:
+        if not self.valid_host():
             self.reply(403, b'Use the printed localhost URL.')
             return
         parts = urlsplit(self.path)
@@ -64,6 +100,8 @@ class ViewerHandler(BaseHTTPRequestHandler):
         source = self.server.pdf_source
         if parts.path == '/api/source':
             status = source.status() if source else dict(available=False, ready=False, version=None, mode=None)
+            if self.server.debug:
+                status['debug'] = True
             self.reply(200, json.dumps(status).encode('utf-8'), 'application/json')
         elif parts.path == '/api/pdf':
             if not source:
@@ -87,13 +125,15 @@ class ViewerHandler(BaseHTTPRequestHandler):
             self.reply(404, b'Unknown resource')
 
 
-def create_server(pdf=None, *, port=8000, clock=time.monotonic):
+def create_server(pdf=None, *, port=8000, clock=time.monotonic, verbose=False, debug=False):
     """Create a loopback HTTP server with an optional fixed PDF source.
 
     Args:
         pdf (str | os.PathLike | None): Published pathname, or None for no source.
         port (int): TCP port; zero requests an ephemeral port for tests.
         clock (Callable[[], float]): Monotonic source-readiness clock.
+        verbose (bool): Log HTTP activity in the terminal.
+        debug (bool): Enable terminal browser diagnostics and verbose logs.
 
     Returns:
         ThreadingHTTPServer: Caller owns serve_forever and server_close.
@@ -102,6 +142,7 @@ def create_server(pdf=None, *, port=8000, clock=time.monotonic):
         OSError: The loopback socket cannot be bound or opened.
     """
     http = ThreadingHTTPServer(('127.0.0.1', port), ViewerHandler)
+    http.verbose, http.debug = verbose or debug, debug
     http.pdf_source = PDFSource(pdf, clock=clock) if pdf is not None else None
     return http
 
@@ -117,6 +158,8 @@ def main(argv=None):
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8000)
+    parser.add_argument('-v', '--verbose', action='store_true', help='Log HTTP requests')
+    parser.add_argument('-d', '--debug', action='store_true', help='Log browser diagnostics and HTTP requests')
     parser.add_argument('PDF', nargs='?', type=Path, help='Optional PDF to re-read from disk')
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
@@ -132,10 +175,14 @@ def main(argv=None):
         except OSError:
             parser.error('PDF does not exist or cannot be accessed')
     try:
-        http = create_server(args.PDF, port=args.port)
+        http = create_server(args.PDF, port=args.port, verbose=args.verbose, debug=args.debug)
     except OSError as error:
         parser.error(f'Cannot start server: {error}')
     print(f'Viewer: http://127.0.0.1:{http.server_port}/', flush=True)
+    if args.verbose or args.debug:
+        print(f'Python: {sys.version.split()[0]} ({sys.platform})', flush=True)
+    if args.debug:
+        print('Browser rendering diagnostics: enabled', flush=True)
     if args.PDF is not None:
         print(f'PDF: {args.PDF}', flush=True)
         print('Readiness: Windows writer exclusion' if os_native_windows() else

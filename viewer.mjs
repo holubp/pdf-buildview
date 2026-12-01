@@ -36,7 +36,10 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   const reportLink = text => { linkStatus.textContent = text; };
   const surface = createPageSurface({ doc, pdfjsLib, host: surfaceHost, onInternalLink, onExternalLink,
     onFocusLost() { modeSelect.focus({ preventScroll: true }); },
-    onLinksChanged: updateLinkHover });
+    onLinksChanged(count) {
+      updateLinkHover();
+      if (count !== undefined) log(`Page ${page}: ${count} actionable PDF links`);
+    } });
   let mode = 'coordinates', viewGeneration = 0, coordinatePinch, pointerView, hoverPoint;
   modeSelect.value = mode;
   const autoRefresh = el('autoRefresh');
@@ -55,18 +58,56 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     listeners.push(() => target.removeEventListener(name, fn, options));
   };
   const startupStatus = el('startupStatus');
-  const debug = win.location?.hash === '#debug';
+  let debug = win.location?.hash === '#debug', terminalDebug = false, logNumber = 0;
   const diagnostics = el('viewerDiagnostics'), viewerTrace = el('viewerTrace');
   const trace = [];
-  if (debug) {
+  function showDiagnostics() {
     diagnostics.hidden = false;
     diagnostics.open = true;
   }
+  if (debug) showDiagnostics();
   function log(message) {
     if (!debug) return;
     if (trace.length === 30) trace.shift();
     trace.push(message);
     viewerTrace.textContent = trace.join('\n');
+    viewerTrace.scrollTop = viewerTrace.scrollHeight;
+    if (terminalDebug) {
+      // Number events so the terminal trace remains readable even if requests finish out of order.
+      const body = JSON.stringify({ message: `#${++logNumber} ${message.slice(0, 256)}` });
+      void fetcher('/api/debug', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      }).catch(() => {});
+    }
+  }
+  function inspectCanvas(bitmap) {
+    if (!debug) return;
+    try {
+      const rect = bitmap.getBoundingClientRect();
+      const style = win.getComputedStyle?.(bitmap);
+      log(`Canvas CSS box: ${Math.round(rect.width)} × ${Math.round(rect.height)}; ` +
+        `display=${style?.display ?? 'unknown'}, visibility=${style?.visibility ?? 'unknown'}, opacity=${style?.opacity ?? 'unknown'}`);
+      // Read only a tiny downscaled bitmap to avoid a full-size JavaScript pixel array.
+      const sample = doc.createElement('canvas');
+      sample.width = sample.height = 16;
+      const ctx = sample.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(bitmap, 0, 0, 16, 16);
+      const { data } = ctx.getImageData(0, 0, 16, 16);
+      let visible = 0, nonWhite = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (!data[i + 3]) continue;
+        visible++;
+        if (Math.min(data[i], data[i + 1], data[i + 2]) < 245) nonWhite++;
+      }
+      log(`Canvas sample: ${visible}/256 pixels with opacity, ${nonWhite}/256 non-white pixels`);
+    } catch (error) {
+      log(`Canvas sample unavailable: ${error.message}`);
+    }
+  }
+  function traceTouch(label, contact) {
+    if (!debug || mode !== 'read' || !contact) return;
+    const point = eventPoint(contact);
+    log(`${label} on page ${page} at (${point.map(Math.round).join(', ')}), link hit: ${surface.hasLinkAt(point)}`);
   }
   function startup(message) {
     if (!controller.active) startupStatus.textContent = message;
@@ -254,6 +295,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     el('pageIndicator').textContent = `Page ${page} / ${candidate.doc.numPages}`;
     startupStatus.textContent = '';
     log(`Displayed page ${page} of ${candidate.doc.numPages}`);
+    inspectCanvas(candidate.canvas);
     pageNumber.disabled = goPage.disabled = false;
     if (!pageDraft || doc.activeElement !== pageNumber) syncPageNumber();
     pageTotal.textContent = `/ ${candidate.doc.numPages}`;
@@ -305,7 +347,14 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     const response = await fetcher('/api/source', { cache: 'no-store' });
     if (optional && response.status === 404) return { available: false };
     if (!response.ok) throw Error(`Server source request returned HTTP ${response.status}`);
-    return response.json();
+    const status = await response.json();
+    if (status.debug === true && !terminalDebug) {
+      debug = terminalDebug = true;
+      showDiagnostics();
+      log(`Browser: ${nav.userAgent ?? 'unknown'}`);
+      log(`Server source: ${status.available ? status.mode ?? 'available' : 'no configured file'}`);
+    }
+    return status;
   }
   const poll = new AutoRefresh(controller, metadata, report, () => win.performance.now());
   function syncAutoRefresh() {
@@ -650,7 +699,8 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   listen(wrapper, 'pointerup', event => {
     if (mode === 'read' && !readTouch(event)) return surface.endLinkGesture(event, eventPoint(event));
   });
-  listen(wrapper, 'pointercancel', () => {
+  listen(wrapper, 'pointercancel', event => {
+    if (event.pointerType === 'touch' && mode === 'read') log('Touch pointer canceled');
     surface.cancelLinkGesture();
     clearLinkHover();
   });
@@ -674,6 +724,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
         touchGesture = { mode, generation: viewGeneration, first: touches[0] };
         if (mode === 'read' && touches.length === 1) {
           const first = touches[0];
+          traceTouch('Touch start', first);
           surface.beginLinkGesture(linkTouch(event, first), eventPoint(first));
         }
       }
@@ -736,7 +787,9 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       const released = Array.from(event.changedTouches).find(contact => contact.identifier === gesture.first.identifier);
       if (!released) return;
       if (mode === 'read') {
+        traceTouch('Touch end', released);
         return surface.endLinkGesture(linkTouch(event, released), eventPoint(released), () => {
+          log('Touch accepted as a PDF link');
           event.preventDefault();
           suppressTouchClick = true;
         });
@@ -746,6 +799,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     }
   }, { passive: false, capture: true });
   listen(doc, 'touchcancel', () => {
+    if (touchGesture?.mode === 'read') log('Touch sequence canceled');
     surface.cancelLinkGesture();
     touchGesture = coordinatePinch = null;
   }, { capture: true });

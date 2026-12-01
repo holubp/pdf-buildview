@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import patch
 from pathlib import Path
+from io import StringIO
 import tempfile
 import threading
 import unittest
@@ -76,6 +77,30 @@ class ServerTests(unittest.TestCase):
             self.get('/api/pdf')
         self.assertEqual(caught.exception.code, 503)
         caught.exception.close()
+
+    def test_terminal_debug_accepts_bounded_same_origin_events_only_when_enabled(self):
+        def post(data, origin):
+            request = Request(self.base + '/api/debug', data=data, method='POST',
+                              headers={'Origin': origin, 'Content-Type': 'application/json'})
+            return urlopen(request, timeout=3)
+
+        def rejected(code, data, origin):
+            with self.assertRaises(HTTPError) as caught:
+                post(data, origin)
+            self.assertEqual(caught.exception.code, code)
+            caught.exception.close()
+
+        rejected(404, b'{"message":"off"}', self.base)
+        self.http.debug = True
+        rejected(403, b'{"message":"cross-origin"}', 'https://example.test')
+        rejected(413, b'x' * 2049, self.base)
+        rejected(400, b'{}', self.base)
+        with patch('sys.stderr', new_callable=StringIO) as terminal:
+            with post(json.dumps({'message': 'rendered\u001b[0m'}).encode(), self.base) as response:
+                self.assertEqual(response.status, 204)
+            line = terminal.getvalue()
+        self.assertIn('[viewer] "rendered', line)
+        self.assertNotIn(chr(27), line)
 
     def test_static_allowlist_and_mime(self):
         for path in ['/', '/viewer.mjs', '/viewer-core.mjs', '/viewer-panels.mjs',

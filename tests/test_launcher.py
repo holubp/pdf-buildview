@@ -22,6 +22,8 @@ class LauncherTests(unittest.TestCase):
         result = subprocess.run(['sh', str(RUN), '--help'], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0)
         self.assertIn('PDF', result.stdout)
+        self.assertIn('--verbose', result.stdout)
+        self.assertIn('--debug', result.stdout)
         for args in [['--port', 'bad'], ['--port', '70000'], ['--port'], ['--wat'], ['missing.pdf'], ['a', 'b']]:
             result = subprocess.run(['sh', str(RUN), *args], capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0, args)
@@ -34,14 +36,16 @@ class LauncherTests(unittest.TestCase):
             with socket.socket() as sock:
                 sock.bind(('127.0.0.1', 0))
                 port = sock.getsockname()[1]
-            process = subprocess.Popen(['sh', str(RUN), '--port', str(port), '--', pdf.name], cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            process = subprocess.Popen(['sh', str(RUN), '-v', '--debug', '--port', str(port), '--', pdf.name], cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
                 for _ in range(60):
                     if process.poll() is not None:
                         self.fail(process.stderr.read().decode())
                     try:
                         with urlopen(f'http://127.0.0.1:{port}/api/source', timeout=.2) as response:
-                            self.assertIn(b'"available": true', response.read())
+                            state = json.load(response)
+                            self.assertTrue(state['available'])
+                            self.assertTrue(state['debug'])
                         break
                     except OSError:
                         time.sleep(.05)

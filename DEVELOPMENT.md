@@ -5,6 +5,14 @@ package installation. `run.sh` selects Python 3 and starts a localhost-only
 standard-library server. Ordinary static hosting remains supported without the
 optional server PDF source.
 
+## Runtime diagnostics
+
+`sh run.sh -v` logs local HTTP requests. `-d` also advertises debug mode
+through source metadata and enables a same-origin `POST /api/debug` endpoint
+that accepts bounded JSON trace messages and escapes them for terminal output.
+The browser traces rendering, the committed canvas's CSS box, and Read-mode
+link hits. The raster probe reads a 16 × 16 downscaled sample.
+
 ## Responsibilities
 
 - `index.html` defines controls, canvases, help, and separate reload/copy status

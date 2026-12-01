@@ -176,14 +176,17 @@ another file selection. Loading and rendering a candidate does not exhaustively
 validate every page of the PDF. Replacements temporarily require memory for both
 the old and candidate documents and their rendered pages.
 
-## Blank page or startup trouble
+## Viewer diagnostics
 
-Open the viewer with `#debug` at the end of its printed URL, for example
-`http://127.0.0.1:8000/#debug`. The top status shows startup problems. The
-diagnostics record the last loading step, raster size, and whether a page
-was displayed. If a render stalls, report the last line, browser and version,
-and whether the page count changed from 0. On Windows, also mention whether
-the launcher used Cygwin or native Windows Python.
+Run `sh run.sh -d /path/to/presentation.pdf` to show the browser's diagnostics
+in both the viewer and the server terminal. Use `-v` or `--verbose` for HTTP
+request logs only. `-d` or `--debug` enables both. Routine source polls are omitted.
+
+For browser diagnostics alone, append `#debug` to the viewer URL, for example
+`http://127.0.0.1:8000/#debug`. For a blank page, report the canvas CSS box,
+canvas sample and browser version. On Windows, mention whether you used Cygwin
+or native Windows Python. For a missed tap, switch to Read mode and report the
+touch and link-hit lines after tapping the link.
 
 ## TikZ example
 

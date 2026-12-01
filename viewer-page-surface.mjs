@@ -178,11 +178,14 @@ export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onExter
         });
         layer.append(control);
       }
-      if (!links.length) return;
+      if (!links.length) {
+        onLinksChanged(0);
+        return;
+      }
       view.links = links;
       view.linkLayer = layer;
       host.append(layer);
-      onLinksChanged();
+      onLinksChanged(links.length);
     } catch {
       // Failed annotation extraction must leave the canvas, text and reload status alone.
     }

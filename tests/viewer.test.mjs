@@ -2764,6 +2764,25 @@ test('debug trace shows the raster and committed page and static hosting prompts
   assert.equal(h.nodes.startupStatus.textContent, '');
   assert.match(h.nodes.viewerTrace.textContent, /Page raster: 900 × 1200 pixels/);
   assert.match(h.nodes.viewerTrace.textContent, /Displayed page 1 of 4/);
+  assert.equal(h.requests.some(request => request.url === '/api/debug'), false);
+  h.app.dispose();
+});
+
+test('server debug enables browser diagnostics and relays the render trace', async () => {
+  const h = setup({
+    server: true,
+    metadata: () => ({ available: true, ready: true, version: 'v1', debug: true }),
+  });
+  await h.app.ready;
+  assert.equal(h.nodes.viewerDiagnostics.hidden, false);
+  assert.equal(h.nodes.viewerDiagnostics.open, true);
+  const messages = h.requests.filter(request => request.url === '/api/debug').map(({ options }) => {
+    assert.equal(options.method, 'POST');
+    assert.equal(options.headers['Content-Type'], 'application/json');
+    return JSON.parse(options.body).message;
+  });
+  assert.ok(messages.some(message => /^#\d+ Displayed page 1 of 4/.test(message)));
+  assert.ok(messages.some(message => /Canvas CSS box:/.test(message)));
   h.app.dispose();
 });
 
