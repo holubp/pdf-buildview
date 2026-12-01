@@ -280,10 +280,17 @@ test('guarded navigation rechecks after staging and reports only current failure
 });
 
 test('browser sources reject oversized files before buffering and cancel oversized streams', async () => {
-  const limit = 64 * 1024 * 1024;
+  const limit = 256 * 1024 * 1024;
+  const payload = pdf();
+  const onLimit = { size: limit, async arrayBuffer() { return payload.buffer; } };
+  assert.deepEqual((await api.fileSource(onLimit).read()).bytes, payload);
   const unopened = { size: limit + 1, arrayBuffer() { assert.fail('oversized file was read'); } };
   await assert.rejects(api.fileSource(unopened).read(), /file size limit/);
   await assert.rejects(api.fileSource(null, { getFile: async () => unopened }).read(), /file size limit/);
+
+  const accepted = { ok: true, headers: new Headers({ 'Content-Length': String(limit) }),
+    async arrayBuffer() { return payload.buffer; } };
+  assert.deepEqual((await api.serverSource(async () => accepted).read()).bytes, payload);
 
   const declared = { ok: true, headers: new Headers({ 'Content-Length': String(limit + 1) }),
     arrayBuffer() { assert.fail('oversized response was read'); } };

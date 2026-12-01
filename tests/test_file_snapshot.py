@@ -44,6 +44,13 @@ class SnapshotTests(unittest.TestCase):
         self.settle()
         self.assertEqual(self.source.snapshot()[0], b'%PDF-restored')
 
+    def test_pdf_size_limit_accepts_exact_boundary(self):
+        import file_snapshot
+        self.assertEqual(file_snapshot.MAX_PDF_BYTES, 256 * 1024 * 1024)
+        self.settle()
+        with patch.object(file_snapshot, 'MAX_PDF_BYTES', self.path.stat().st_size):
+            self.assertEqual(self.source.snapshot()[0], b'%PDF-initial')
+
     def test_invalid_pdf_bytes_are_left_for_pdfjs_validation(self):
         self.path.write_bytes(b'corrupt unfinished output')
         self.settle()

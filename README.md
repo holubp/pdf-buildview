@@ -60,7 +60,7 @@ The viewer opens PDFs without document scripting, XFA, or dynamic code
 evaluation. Read mode shows the full address of an external HTTP(S) link
 and asks for confirmation before opening it.
 
-Files above 64 MiB are rejected. Oversized embedded images can fail the
+Files above 256 MiB are rejected. Oversized embedded images can fail the
 page render, in which case any last readable view stays available. Very large
 link layers and bookmark trees are limited and display a notice. These
 limits reduce memory use. PDF parsing can still take time or fail.

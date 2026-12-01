@@ -27,10 +27,11 @@ export function validateEnvelope(bytes) {
   }
 }
 
-const MAX_PDF_BYTES = 64 * 1024 * 1024;
+const MAX_PDF_MIB = 256;
+const MAX_PDF_BYTES = MAX_PDF_MIB * 1024 * 1024;
 
 function checkPDFSize(length) {
-  if (length > MAX_PDF_BYTES) throw Error('PDF exceeds the viewer file size limit (64 MiB)');
+  if (length > MAX_PDF_BYTES) throw Error(`PDF exceeds the viewer file size limit (${MAX_PDF_MIB} MiB)`);
 }
 
 async function readPDFResponse(response) {

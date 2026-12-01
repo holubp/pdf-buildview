@@ -32,7 +32,7 @@ For hosted deployments, serve the same-origin script/worker policy from
 these headers, rejects cross-origin API requests identified by Fetch Metadata,
 and marks responses as same-origin resources.
 
-The 64 MiB snapshot limit applies before local file reads, while reading HTTP
+The 256 MiB snapshot limit applies before local file reads, while reading HTTP
 response streams, and at the server's opened handle. The server serves one
 PDF response at a time. PDF.js rejects images larger than 16,777,216 pixels
 and uses a 32 MiB destination-area target for image resizing. The viewer
