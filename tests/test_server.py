@@ -104,7 +104,8 @@ class ServerTests(unittest.TestCase):
 
     def test_static_allowlist_and_mime(self):
         for path in ['/', '/viewer.mjs', '/viewer-core.mjs', '/viewer-panels.mjs',
-                     '/viewer-page-surface.mjs', '/viewer-links.mjs', '/pdfjs/pdf.mjs', '/pdfjs/pdf.worker.mjs']:
+                     '/viewer-page-surface.mjs', '/viewer-links.mjs', '/pdfjs-url-compat.mjs', '/pdfjs-worker.mjs',
+                     '/pdfjs/pdf.mjs', '/pdfjs/pdf.worker.mjs']:
             with self.get(path) as response:
                 self.assertEqual(response.status, 200)
                 if path.endswith('.mjs'):

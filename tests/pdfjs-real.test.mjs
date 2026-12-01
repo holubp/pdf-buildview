@@ -10,7 +10,23 @@ import { makePdf } from './fixtures/interaction-pdf.mjs';
 // constructs an unused identity matrix during import; Node has no DOMMatrix.
 globalThis.DOMMatrix ||= class DOMMatrix {};
 const pdfjs = await import('../pdfjs/pdf.mjs');
-pdfjs.GlobalWorkerOptions.workerSrc = new URL('../pdfjs/pdf.worker.mjs', import.meta.url).href;
+pdfjs.GlobalWorkerOptions.workerSrc = new URL('../pdfjs-worker.mjs', import.meta.url).href;
+
+test('PDF.js retains the HTTPS annotation when the runtime lacks URL.parse', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(URL, 'parse');
+  delete URL.parse;
+  const task = pdfjs.getDocument({ data: makePdf(), stopAtErrors: true });
+  try {
+    const page = await (await task.promise).getPage(1);
+    const links = await page.getAnnotations({ intent: 'display' });
+    const web = links.find(annotation => annotation.contentsObj.str === 'Example HTTPS link');
+    assert.equal(web?.url, 'https://example.invalid/references?q=paper&view=full#methods');
+  } finally {
+    await task.destroy();
+    if (descriptor) Object.defineProperty(URL, 'parse', descriptor);
+    else delete URL.parse;
+  }
+});
 
 test('real PDF.js returns the known page text in order and an empty textless page', async () => {
   const task = pdfjs.getDocument({ data: makePdf(), stopAtErrors: true, useSystemFonts: true });

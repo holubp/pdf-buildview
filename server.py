@@ -15,7 +15,9 @@ ASSETS = {'/': 'index.html', '/index.html': 'index.html',
           '/viewer.mjs': 'viewer.mjs', '/viewer-core.mjs': 'viewer-core.mjs',
           '/viewer-panels.mjs': 'viewer-panels.mjs',
           '/viewer-page-surface.mjs': 'viewer-page-surface.mjs',
-          '/viewer-links.mjs': 'viewer-links.mjs'}
+          '/viewer-links.mjs': 'viewer-links.mjs',
+          '/pdfjs-url-compat.mjs': 'pdfjs-url-compat.mjs',
+          '/pdfjs-worker.mjs': 'pdfjs-worker.mjs'}
 for name in ('pdf.mjs', 'pdf.worker.mjs', 'pdf.sandbox.mjs'):
     ASSETS['/pdfjs/' + name] = 'pdfjs/' + name
 

@@ -13,6 +13,12 @@ that accepts bounded JSON trace messages and escapes them for terminal output.
 The browser traces rendering, the committed canvas's CSS box, and Read-mode
 link hits. The raster probe reads a 16 × 16 downscaled sample.
 
+## PDF.js compatibility
+
+The viewer and worker entry point supply `URL.parse` from the URL constructor
+when the runtime lacks it. PDF.js uses it both to start its worker and to parse
+URI annotations. The same worker entry also supports PDF.js's fallback import.
+
 ## Responsibilities
 
 - `index.html` defines controls, canvases, help, and separate reload/copy status

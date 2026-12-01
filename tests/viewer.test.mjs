@@ -2733,9 +2733,24 @@ test('PDF.js resolves the worker from its own module without duplicating the dir
   const h = setup(); await h.app.ready;
   try {
     const pdfModule = new URL('../pdfjs/pdf.mjs', import.meta.url);
-    assert.equal(new URL(h.workerSrc, pdfModule).href, new URL('./pdf.worker.mjs', pdfModule).href);
+    assert.equal(new URL(h.workerSrc, pdfModule).href, new URL('../pdfjs-worker.mjs', pdfModule).href);
   } finally {
     h.app.dispose();
+  }
+});
+
+test('viewer installs the URL parser before opening a PDF in an older runtime', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(URL, 'parse');
+  delete URL.parse;
+  const h = setup();
+  try {
+    await h.app.ready;
+    assert.equal(URL.parse('/link', 'https://example.invalid/').href, 'https://example.invalid/link');
+    assert.equal(URL.parse('/invalid-without-base'), null);
+  } finally {
+    h.app.dispose();
+    if (descriptor) Object.defineProperty(URL, 'parse', descriptor);
+    else delete URL.parse;
   }
 });
 

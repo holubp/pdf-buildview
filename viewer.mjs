@@ -3,6 +3,7 @@ import { AutoRefresh, ReloadController, fileSource, serverSource,
   formatCoordinates, isEditable, isReloadKey } from './viewer-core.mjs';
 import { createNavigationPanels } from './viewer-panels.mjs';
 import { createPageSurface } from './viewer-page-surface.mjs';
+import { installUrlParse } from './pdfjs-url-compat.mjs';
 import { destinationViewportTarget, resolvePdfDestination } from './viewer-links.mjs';
 
 const nonTextInputs = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image',
@@ -17,8 +18,10 @@ function isTextEditing(target) {
 }
 
 export function createViewer({ pdfjsLib, doc = document, win = window, nav = navigator, fetcher = fetch }) {
-  // The fallback imports from inside pdfjs/pdf.mjs. Give both worker paths an absolute URL.
-  pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdfjs/pdf.worker.mjs', import.meta.url).href;
+  const needsUrlParse = typeof URL.parse !== 'function';
+  installUrlParse();
+  // PDF.js resolves fallback imports relative to its own module.
+  pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdfjs-worker.mjs', import.meta.url).href;
   const el = id => doc.getElementById(id);
   const fileInput = el('fileInput'), zoomSelect = el('zoomSelect'), unitSelect = el('unitSelect');
   const canvas = el('pdfCanvas'), overlay = el('overlayCanvas'), wrapper = el('canvasWrapper');
@@ -352,6 +355,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       debug = terminalDebug = true;
       showDiagnostics();
       log(`Browser: ${nav.userAgent ?? 'unknown'}`);
+      if (needsUrlParse) log('Enabled PDF.js URL parsing compatibility');
       log(`Server source: ${status.available ? status.mode ?? 'available' : 'no configured file'}`);
     }
     return status;
