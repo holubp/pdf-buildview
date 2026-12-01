@@ -48,8 +48,8 @@ Very large zooms may look less sharp. The viewer publishes the rendered canvas
 itself and releases retired bitmaps. The crosshair uses CSS.
 
 Server auto-refresh polls metadata once a second. Failed reads of the same stable
-version retry after 4, 8, 16, then at most 30 seconds. A new version is eligible on
-the next poll, and manual R bypasses the delay.
+version retry after 4, 8, 16, then at most 30 seconds. A new version or a busy HTTP
+503 response is eligible on the next poll. Manual R bypasses the delay.
 
 Read mode extracts text and annotations independently. A failed layer leaves the
 canvas and the other layer usable. A failed reload retains both layers and any
