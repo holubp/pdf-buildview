@@ -39,9 +39,12 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   const reportLink = text => { linkStatus.textContent = text; };
   const surface = createPageSurface({ doc, pdfjsLib, host: surfaceHost, onInternalLink, onExternalLink,
     onFocusLost() { modeSelect.focus({ preventScroll: true }); },
-    onLinksChanged(count) {
+    onLinksChanged(count, limited) {
       updateLinkHover();
-      if (count !== undefined) log(`Page ${page}: ${count} actionable PDF links`);
+      if (count !== undefined) {
+        log(`Page ${page}: ${count} actionable PDF links`);
+        if (limited) reportLink('Some PDF links were omitted because this page exceeded the link limit.');
+      }
     } });
   let mode = 'coordinates', viewGeneration = 0, coordinatePinch, pointerView, hoverPoint;
   modeSelect.value = mode;
@@ -171,7 +174,15 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
         startup('Opening PDF…');
         // Keep our own whole-file snapshot: PDF.js may transfer its input buffer
         // to a worker. Never use a URL/range reader tied to the changing disk file.
-        task = pdfjsLib.getDocument({ data: bytes.slice(), stopAtErrors: true });
+        task = pdfjsLib.getDocument({
+          data: bytes.slice(),
+          stopAtErrors: true,
+          isEvalSupported: false,
+          enableXfa: false,
+          useWasm: false,
+          maxImageSize: 16 * 1024 * 1024,
+          canvasMaxAreaInBytes: 32 * 1024 * 1024,
+        });
         pdf = await task.promise;
       }
       const num = Math.min(Math.max(1, view.page), pdf.numPages);
@@ -277,7 +288,8 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     // Publish the prepared bitmap directly through the stable input surface.
     // The old bitmap is never resized or copied into as part of staging.
     canvas.replaceChildren(candidate.canvas);
-    controller.active?.release();
+    const previous = controller.active;
+    previous?.release();
     viewGeneration++;
     if (view.coordinatePinch) view.coordinatePinch.generation = viewGeneration;
     page = candidate.page; scale = candidate.scale;
@@ -293,6 +305,9 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     surfaceHost.style.height = `${cssHeight}px`;
     reportLink('');
     surface.setPage({ pdf: candidate.doc, pdfPage: candidate.pdfPage, viewport: candidate.viewport });
+    if (previous?.doc === candidate.doc && previous.page !== candidate.page) {
+      try { previous.pdfPage.cleanup?.(); } catch { /* Cleanup cannot invalidate the new page. */ }
+    }
     closeExternalLink();
     syncZoom();
     el('pageIndicator').textContent = `Page ${page} / ${candidate.doc.numPages}`;

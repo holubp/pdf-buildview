@@ -201,6 +201,7 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
     showOpenFilePicker: picker,
   });
   const copied = [], documents = [], renders = [], pageReads = [], outlineReads = [], textRequests = [], textCancellations = [];
+  const openOptions = [];
   const nav = { clipboard: { async writeText(text) { if (clipboardError) throw Error('permission denied'); copied.push(text); await clipboardWrite?.(); } } };
   const pdfjsLib = { GlobalWorkerOptions: {},
     AnnotationType: { LINK: 2 },
@@ -219,7 +220,9 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
       }
       cancel() { textCancellations.push(this.textContentSource); }
     },
-    getDocument({ data }) {
+    getDocument(options) {
+    openOptions.push(options);
+    const { data } = options;
     const body = new TextDecoder().decode(data);
     const pdf = { body, destroyed: false, numPages: body.includes('short') ? 1 : 4,
       async getOutline() { outlineReads.push(this); return null; },
@@ -258,7 +261,7 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
     return pdfResponse ? pdfResponse(response) : response;
   };
   const app = createViewer({ pdfjsLib, doc, win, nav, fetcher });
-  return { app, workerSrc: pdfjsLib.GlobalWorkerOptions.workerSrc, nodes, doc, win, copied, opened, documents, renders, timers, requests, pageReads, outlineReads, textRequests, textCancellations,
+  return { app, workerSrc: pdfjsLib.GlobalWorkerOptions.workerSrc, openOptions, nodes, doc, win, copied, opened, documents, renders, timers, requests, pageReads, outlineReads, textRequests, textCancellations,
     async setMode(mode) {
       assert.ok(nodes.modeSelect, 'mode control is missing');
       nodes.modeSelect.value = mode;
@@ -2882,4 +2885,74 @@ test('Read leaves a native text drag or long press alone', async () => {
     assert.equal(h.nodes.externalLinkDialog.open, false, kind);
     h.app.dispose();
   }
+});
+
+test('PDF.js opens documents without dynamic evaluation or XFA and with a decoded image limit', async () => {
+  const h = setup();
+  await h.app.ready;
+  await h.choose();
+  const options = h.openOptions[0];
+  assert.equal(options.isEvalSupported, false);
+  assert.equal(options.enableXfa, false);
+  assert.equal(options.useWasm, false);
+  assert.ok(options.maxImageSize > 0 && options.maxImageSize <= 16777216);
+  h.app.dispose();
+});
+
+test('static HTML declares a no-eval policy and loads the external viewer bootstrap', () => {
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /http-equiv="Content-Security-Policy"[^>]+script-src 'self'/);
+  assert.match(html, /<script type="module" src="\.\/viewer-entry\.mjs"><\/script>/);
+});
+
+test('navigating away cleans up a retired page without cleaning the current zoomed page', async () => {
+  const cleaned = [];
+  const h = setup({ configurePDF(pdf) {
+    const read = pdf.getPage;
+    pdf.getPage = async page => Object.assign(await read.call(pdf, page), { cleanup() { cleaned.push(page); } });
+  } });
+  await h.app.ready;
+  await h.choose();
+  h.nodes.zoomSelect.value = '2.0';
+  await h.nodes.zoomSelect.emit('change');
+  assert.deepEqual(cleaned, []);
+  await h.key('n');
+  assert.deepEqual(cleaned, [1]);
+  h.app.dispose();
+});
+
+test('excessive link geometry and bookmark depth are limited with a visible notice', async () => {
+  let item = { title: 'Too deep', dest: fit(1) };
+  for (let i = 0; i < 50; i++) item = { title: 'Section ' + i, items: [item] };
+  const h = setup({
+    annotations: () => Array.from({ length: 600 }, () => link([10, 340, 80, 390], fitLink(2))),
+    configurePDF(pdf) { pdf.getOutline = async () => [item]; },
+  });
+  await h.app.ready;
+  await h.choose();
+  await h.setMode('read');
+  await flush();
+  assert.ok(linksIn(h.nodes.pageSurface).length <= 512);
+  assert.match(h.nodes.linkStatus.textContent, /limit/i);
+  await h.nodes.bookmarksToggle.emit('click');
+  await flush();
+  assert.doesNotMatch(h.nodes.bookmarksList.textContent, /Too deep/);
+  assert.match(h.nodes.bookmarksStatus.textContent, /limit/i);
+  h.app.dispose();
+});
+
+test('link overlay stops inspecting additional annotations after exhausting its quad budget', async () => {
+  const outsidePage = new Float32Array(512 * 8);
+  for (let offset = 0; offset < outsidePage.length; offset += 8) {
+    outsidePage.set([0, -20, 1, -20, 0, -10, 1, -10], offset);
+  }
+  const clipped = link([0, -20, 1, -10], fitLink(2), { quadPoints: outsidePage });
+  const h = setup({ annotations: () => [...Array(5).fill(clipped), link([10, 340, 80, 390], fitLink(2))] });
+  await h.app.ready;
+  await h.choose();
+  await h.setMode('read');
+  await flush();
+  assert.match(h.nodes.linkStatus.textContent, /limit/i);
+  assert.equal(linksIn(h.nodes.pageSurface).length, 0);
+  h.app.dispose();
 });

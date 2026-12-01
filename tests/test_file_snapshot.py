@@ -82,7 +82,7 @@ class SnapshotTests(unittest.TestCase):
         def broken_stream(path):
             with path.open('rb') as stream:
                 opened.append(stream)
-                def fail():
+                def fail(_size):
                     raise OSError('read interrupted')
                 yield SimpleNamespace(fileno=stream.fileno, read=fail)
         with patch.object(file_snapshot, 'snapshot_stream', broken_stream):

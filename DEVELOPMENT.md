@@ -21,6 +21,31 @@ The viewer and worker entry point supply `URL.parse` from the URL constructor
 when the runtime lacks it. PDF.js uses it both to start its worker and to parse
 URI annotations. The same worker entry also supports PDF.js's fallback import.
 
+## Untrusted PDFs
+
+The viewer is a read-only PDF.js integration. It never creates the scripting
+manager and opens each PDF with dynamic evaluation, XFA, and WASM disabled.
+The packaged 5.1.91 viewer does not include external WASM decoder assets.
+For hosted deployments, serve the same-origin script/worker policy from
+`index.html` as an HTTP header, including on worker modules, and add
+`frame-ancestors 'none'` to prevent embedding. The Python launcher supplies
+these headers, rejects cross-origin API requests identified by Fetch Metadata,
+and marks responses as same-origin resources.
+
+The 64 MiB snapshot limit applies before local file reads, while reading HTTP
+response streams, and at the server's opened handle. The server serves one
+PDF response at a time. PDF.js rejects images larger than 16,777,216 pixels
+and uses a 32 MiB destination-area target for image resizing. The viewer
+bounds the visible raster and thumbnail buffers separately and calls
+`PDFPageProxy.cleanup()` when retiring a page within the same document. Read
+mode builds up to 512 link regions and inspects at most 4,096 annotations
+and 2,048 link quads on a page. The
+bookmark panel displays up to 2,048 entries across 32 levels.
+
+These limits apply to specific allocations. Total parser memory and CPU time
+still vary with document content. The fallback worker runs on the browser
+main thread, and the viewer has no hard deadline for a non-responsive parser.
+
 ## Responsibilities
 
 - `index.html` defines controls, canvases, help, and separate reload/copy status

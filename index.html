@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PDF.js Cursor Coordinates Viewer</title>
   <style>
@@ -326,12 +328,7 @@
     </div>
   </dialog>
 
-  <script type="module">
-    import('./viewer.mjs').catch(error => {
-      document.getElementById('startupStatus').textContent =
-        'Viewer module could not load: ' + error.message;
-    });
-  </script>
+  <script type="module" src="./viewer-entry.mjs"></script>
 </body>
 </html>
 

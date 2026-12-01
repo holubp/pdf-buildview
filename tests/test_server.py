@@ -102,8 +102,51 @@ class ServerTests(unittest.TestCase):
         self.assertIn('[viewer] "rendered', line)
         self.assertNotIn(chr(27), line)
 
+    def test_security_policy_and_cross_origin_pdf_protection(self):
+        with self.get('/') as response:
+            policy = response.headers['Content-Security-Policy']
+            self.assertIn("script-src 'self'", policy)
+            self.assertIn("frame-ancestors 'none'", policy)
+            self.assertNotIn("'unsafe-eval'", policy)
+            self.assertEqual(response.headers['Referrer-Policy'], 'no-referrer')
+        with self.get('/pdfjs-worker.mjs') as response:
+            self.assertIn("script-src 'self'", response.headers['Content-Security-Policy'])
+        self.ready()
+        request = Request(self.base + '/api/pdf', headers={'Sec-Fetch-Site': 'cross-site'})
+        with self.assertRaises(HTTPError) as caught:
+            urlopen(request, timeout=3)
+        self.assertEqual(caught.exception.code, 403)
+        caught.exception.close()
+        with self.get('/api/pdf') as response:
+            self.assertEqual(response.headers['Cross-Origin-Resource-Policy'], 'same-origin')
+
+    def test_oversized_pdf_is_refused_and_a_replacement_can_load(self):
+        with patch('file_snapshot.MAX_PDF_BYTES', 32, create=True):
+            self.pdf.write_bytes(b'%PDF-' + b'0' * 40)
+            self.ready()
+            with self.assertRaises(HTTPError) as caught:
+                self.get('/api/pdf')
+            self.assertEqual(caught.exception.code, 413)
+            caught.exception.close()
+            self.pdf.write_bytes(b'%PDF-replacement')
+            self.ready()
+            with self.get('/api/pdf') as response:
+                self.assertEqual(response.read(), b'%PDF-replacement')
+
+    def test_pdf_response_does_not_buffer_a_second_snapshot(self):
+        self.ready()
+        with self.http.pdf_response:
+            with self.assertRaises(HTTPError) as caught:
+                self.get('/api/pdf')
+            self.assertEqual(caught.exception.code, 503)
+            self.assertEqual(caught.exception.headers['Retry-After'], '1')
+            caught.exception.close()
+        with self.get('/api/pdf') as response:
+            self.assertEqual(response.read(), b'%PDF-first')
+            self.assertIn('attachment', response.headers['Content-Disposition'])
+
     def test_static_allowlist_and_mime(self):
-        for path in ['/', '/viewer.mjs', '/viewer-core.mjs', '/viewer-panels.mjs',
+        for path in ['/', '/viewer-entry.mjs', '/viewer.mjs', '/viewer-core.mjs', '/viewer-panels.mjs',
                      '/viewer-page-surface.mjs', '/viewer-links.mjs', '/pdfjs-url-compat.mjs', '/pdfjs-worker.mjs',
                      '/pdfjs/pdf.mjs', '/pdfjs/pdf.worker.mjs']:
             with self.get(path) as response:
@@ -112,7 +155,7 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(response.headers['Content-Type'], 'text/javascript; charset=utf-8')
         for path in ['/server.py', '/AGENTS.md', '/.git/config', '/pdfjs/../server.py',
                      '/api/pdf?path=/etc/passwd', '/viewer-panels.mjs?extra=1',
-                     '/viewer-page-surface.mjs?extra=1', '/sub/viewer-page-surface.mjs', '/viewer-links.mjs?extra=1', '/pdfjs/', '/%2e%2e/server.py']:
+                     '/viewer-page-surface.mjs?extra=1', '/sub/viewer-page-surface.mjs', '/viewer-links.mjs?extra=1', '/pdfjs/pdf.sandbox.mjs', '/pdfjs/', '/%2e%2e/server.py']:
             with self.assertRaises(HTTPError) as caught:
                 self.get(path)
             self.assertEqual(caught.exception.code, 404)

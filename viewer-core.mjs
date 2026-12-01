@@ -27,11 +27,57 @@ export function validateEnvelope(bytes) {
   }
 }
 
+const MAX_PDF_BYTES = 64 * 1024 * 1024;
+
+function checkPDFSize(length) {
+  if (length > MAX_PDF_BYTES) throw Error('PDF exceeds the viewer file size limit (64 MiB)');
+}
+
+async function readPDFResponse(response) {
+  const declared = Number(response.headers.get('Content-Length'));
+  if (declared > MAX_PDF_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    checkPDFSize(declared);
+  }
+  if (!response.body) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    checkPDFSize(bytes.length);
+    return bytes;
+  }
+
+  // Fetch's Content-Length can be missing or reflect compressed data.
+  const reader = response.body.getReader();
+  const chunks = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      checkPDFSize(length);
+      chunks.push(value);
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
 export function fileSource(file, handle = null) {
   return {
     kind: handle ? 'handle' : 'snapshot', reloadable: Boolean(handle),
     async read() {
       const current = handle ? await handle.getFile() : file;
+      checkPDFSize(current.size);
       return { bytes: new Uint8Array(await current.arrayBuffer()), version: null };
     },
   };
@@ -47,7 +93,7 @@ export function serverSource(fetcher) {
         error.busy = response.status === 503;
         throw error;
       }
-      return { bytes: new Uint8Array(await response.arrayBuffer()), version: response.headers.get('X-PDF-Version') };
+      return { bytes: await readPDFResponse(response), version: response.headers.get('X-PDF-Version') };
     },
   };
 }

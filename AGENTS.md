@@ -30,8 +30,9 @@ Python and Node test suites cover server, source handling, and browser UI logic.
 
 Run `sh run.sh [--port PORT] [PDF]` and open the printed loopback URL. The optional
 PDF path resolves from the caller's working directory; Cygwin converts Cygwin or
-Windows paths for the selected Python runtime. `python3 -m http.server 8000` is
-still suitable for static hosting without the fixed-source endpoint.
+Windows paths for the selected Python runtime. For static hosting, serve only
+viewer assets. A generic local HTTP server should bind explicitly to `127.0.0.1` and run
+from a directory containing only intended public assets.
 ES modules need HTTP serving rather than `file://`.
 Clipboard behavior also depends on browser permissions and a secure context
 (localhost is suitable).

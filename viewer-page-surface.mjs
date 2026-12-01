@@ -3,6 +3,9 @@ import { annotationRegions, externalWebUrl } from './viewer-links.mjs';
 
 const CLICK_SLOP = 8;
 const LONG_PRESS_MS = 500;
+const MAX_SCANNED_ANNOTATIONS = 4096;
+const MAX_LINK_REGIONS = 512;
+const MAX_SCANNED_QUADS = 2048;
 // PDF annotation flags: Invisible, Hidden, NoView.
 const NON_DISPLAY_FLAGS = 1 | 2 | 32;
 
@@ -128,7 +131,10 @@ export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onExter
       const layer = doc.createElement('div');
       layer.className = 'pageLinks';
       const links = [];
-      for (const annotation of annotations) {
+      let remainingRegions = MAX_LINK_REGIONS, remainingQuads = MAX_SCANNED_QUADS;
+      let limited = annotations.length > MAX_SCANNED_ANNOTATIONS;
+      for (let index = 0; index < Math.min(annotations.length, MAX_SCANNED_ANNOTATIONS); index++) {
+        const annotation = annotations[index];
         if (annotation.annotationType !== pdfjsLib.AnnotationType.LINK ||
             annotation.annotationFlags & NON_DISPLAY_FLAGS || annotation.hidden || annotation.noHTML) continue;
         const destination = annotation.dest;
@@ -136,8 +142,24 @@ export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onExter
         if (!url && (annotation.url != null || annotation.unsafeUrl != null || annotation.action != null ||
             annotation.resetForm != null || annotation.setOCGState != null || annotation.attachment != null ||
             !(Array.isArray(destination) || typeof destination === 'string'))) continue;
+        if (!remainingRegions) {
+          limited = true;
+          break;
+        }
+        // Clipped quads still consume inspection work.
+        const quads = Math.ceil((annotation.quadPoints?.length ?? 0) / 8);
+        if (quads > remainingQuads) {
+          limited = true;
+          break;
+        }
+        remainingQuads -= quads;
+        if (quads > remainingRegions) {
+          limited = true;
+          continue;
+        }
         const regions = annotationRegions(annotation, viewport);
         if (!regions.length) continue;
+        remainingRegions -= regions.length;
 
         const control = doc.createElement('button');
         control.type = 'button';
@@ -179,13 +201,13 @@ export function createPageSurface({ doc, pdfjsLib, host, onInternalLink, onExter
         layer.append(control);
       }
       if (!links.length) {
-        onLinksChanged(0);
+        onLinksChanged(0, limited);
         return;
       }
       view.links = links;
       view.linkLayer = layer;
       host.append(layer);
-      onLinksChanged(links.length);
+      onLinksChanged(links.length, limited);
     } catch {
       // Failed annotation extraction must leave the canvas, text and reload status alone.
     }

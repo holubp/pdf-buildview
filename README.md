@@ -48,9 +48,22 @@ The launcher converts both the script path and PDF path for the selected runtime
 using Cygwin's `cygpath`. Native Windows Python can use Windows writer exclusion;
 Cygwin-built Python uses the portable stability checks described below.
 
-For static hosting without the optional PDF endpoint, you can still use
-`python3 -m http.server 8000` or any static HTTP server. ES modules require HTTP
-rather than opening `index.html` through `file://`.
+Run `sh run.sh` without a filename to serve only the viewer assets. For static
+hosting, publish just the viewer assets. The generic server command
+`python3 -m http.server --bind 127.0.0.1 8000` serves the entire current
+directory. Use it from a directory containing only files intended for serving.
+ES modules require HTTP or HTTPS.
+
+## Opening PDFs from other sources
+
+The viewer opens PDFs without document scripting, XFA, or dynamic code
+evaluation. Read mode shows the full address of an external HTTP(S) link
+and asks for confirmation before opening it.
+
+Files above 64 MiB are rejected. Oversized embedded images can fail the
+page render, in which case any last readable view stays available. Very large
+link layers and bookmark trees are limited and display a notice. These
+limits reduce memory use. PDF parsing can still take time or fail.
 
 ## Controls
 
@@ -209,7 +222,7 @@ position.
 
 ## Development and verification
 
-- `index.html`: controls, styles, help, and below-page status messages.
+- `index.html` and `viewer-entry.mjs`: controls, styles, startup, and status messages.
 - `viewer.mjs`: browser events, PDF.js staging, canvases, and viewport state.
 - `viewer-core.mjs`: coordinate formatting, source readers, serialized replacement,
   and automatic-refresh control.

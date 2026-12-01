@@ -6,6 +6,8 @@ const THUMBNAIL_WIDTH = 128;
 const THUMBNAIL_HEIGHT = 96;
 const MIN_COLUMN_PERCENT = 10;
 const MAX_COLUMN_PERCENT = 50;
+const MAX_BOOKMARKS = 2048;
+const MAX_BOOKMARK_DEPTH = 32;
 
 export async function resolveBookmarkPage(pdf, destination, isValidExplicitDest, current = () => true) {
   return (await resolveDestination(pdf, destination, isValidExplicitDest, current))?.page ?? null;
@@ -244,8 +246,13 @@ export function createNavigationPanels({ doc, win, goToPage, isValidExplicitDest
     }
   }
 
-  function fillOutline(list, entries, session) {
+  function fillOutline(list, entries, session, budget, depth = 0) {
     for (const item of entries) {
+      if (!budget.remaining || depth >= MAX_BOOKMARK_DEPTH) {
+        budget.limited = true;
+        return;
+      }
+      budget.remaining--;
       const row = doc.createElement('li');
       const navigable = validAction(item);
       const label = doc.createElement(navigable ? 'button' : 'span');
@@ -257,7 +264,7 @@ export function createNavigationPanels({ doc, win, goToPage, isValidExplicitDest
       row.appendChild(label);
       if (item.items?.length) {
         const children = doc.createElement('ul');
-        fillOutline(children, item.items, session);
+        fillOutline(children, item.items, session, budget, depth + 1);
         row.appendChild(children);
       }
       list.appendChild(row);
@@ -268,9 +275,11 @@ export function createNavigationPanels({ doc, win, goToPage, isValidExplicitDest
     try {
       const entries = outline ?? await session.pdf.getOutline() ?? [];
       if (bookmarkSession !== session) return;
-      fillOutline(bookmarksList, entries, session);
+      const budget = { remaining: MAX_BOOKMARKS, limited: false };
+      fillOutline(bookmarksList, entries, session, budget);
       outline = entries;
-      bookmarksStatus.textContent = entries.length ? '' : 'No bookmarks';
+      bookmarksStatus.textContent = budget.limited ? 'Some PDF bookmarks were omitted because the outline exceeded the display limit.' :
+        entries.length ? '' : 'No bookmarks';
       bookmarksList.hidden = !entries.length;
     } catch (error) {
       if (bookmarkSession !== session) return;

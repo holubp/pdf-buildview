@@ -4,21 +4,28 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import sys
+import threading
 import time
 from urllib.parse import urlsplit
 
-from file_snapshot import PDFSource, NotReady
+from file_snapshot import PDFSource, NotReady, PDFTooLarge
 
 ROOT = Path(__file__).resolve().parent
 DEBUG_LIMIT = 2048
+CONTENT_POLICY = (
+    "default-src 'none'; script-src 'self'; worker-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; img-src 'self' data: blob:; "
+    "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
 ASSETS = {'/': 'index.html', '/index.html': 'index.html',
+          '/viewer-entry.mjs': 'viewer-entry.mjs',
           '/viewer.mjs': 'viewer.mjs', '/viewer-core.mjs': 'viewer-core.mjs',
           '/viewer-panels.mjs': 'viewer-panels.mjs',
           '/viewer-page-surface.mjs': 'viewer-page-surface.mjs',
           '/viewer-links.mjs': 'viewer-links.mjs',
           '/pdfjs-url-compat.mjs': 'pdfjs-url-compat.mjs',
           '/pdfjs-worker.mjs': 'pdfjs-worker.mjs'}
-for name in ('pdf.mjs', 'pdf.worker.mjs', 'pdf.sandbox.mjs'):
+for name in ('pdf.mjs', 'pdf.worker.mjs'):
     ASSETS['/pdfjs/' + name] = 'pdfjs/' + name
 
 
@@ -82,13 +89,41 @@ class ViewerHandler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+        self.send_header('Content-Security-Policy', CONTENT_POLICY)
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'no-referrer')
         for name, value in headers.items():
             self.send_header(name.replace('_', '-'), value)
         self.end_headers()
         try:
             self.wfile.write(data)
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
             pass
+
+    def serve_pdf(self):
+        """Hold one snapshot at a time through the HTTP write."""
+        source = self.server.pdf_source
+        if not source:
+            self.reply(404, b'No PDF configured. Start with: sh run.sh /path/to/document.pdf')
+            return
+        if not self.server.pdf_response.acquire(blocking=False):
+            self.reply(503, b'Another PDF read is in progress; waiting to retry', Retry_After='1')
+            return
+        try:
+            self.connection.settimeout(10)
+            try:
+                data, version = source.snapshot()
+            except PDFTooLarge as error:
+                self.reply(413, str(error).encode('utf-8'))
+                return
+            except NotReady as error:
+                self.reply(503, str(error).encode('utf-8'), Retry_After='1')
+                return
+            self.reply(200, data, 'application/pdf', X_PDF_Version=version,
+                       Content_Disposition='attachment; filename="document.pdf"')
+        finally:
+            self.server.pdf_response.release()
 
     def do_GET(self):
         """Serve allowed assets/API routes with errors for unknown or busy sources."""
@@ -99,6 +134,9 @@ class ViewerHandler(BaseHTTPRequestHandler):
         if parts.query or parts.fragment or parts.scheme or parts.netloc:
             self.reply(404, b'Unknown resource')
             return
+        if parts.path.startswith('/api/') and self.headers.get('Sec-Fetch-Site') in ('same-site', 'cross-site'):
+            self.reply(403, b'Use the viewer on this origin.')
+            return
         source = self.server.pdf_source
         if parts.path == '/api/source':
             status = source.status() if source else dict(available=False, ready=False, version=None, mode=None)
@@ -106,15 +144,7 @@ class ViewerHandler(BaseHTTPRequestHandler):
                 status['debug'] = True
             self.reply(200, json.dumps(status).encode('utf-8'), 'application/json')
         elif parts.path == '/api/pdf':
-            if not source:
-                self.reply(404, b'No PDF configured. Start with: sh run.sh /path/to/document.pdf')
-                return
-            try:
-                data, version = source.snapshot()
-            except NotReady as error:
-                self.reply(503, str(error).encode('utf-8'), Retry_After='1')
-                return
-            self.reply(200, data, 'application/pdf', X_PDF_Version=version)
+            self.serve_pdf()
         elif parts.path in ASSETS:
             try:
                 data = (ROOT / ASSETS[parts.path]).read_bytes()
@@ -145,6 +175,7 @@ def create_server(pdf=None, *, port=8000, clock=time.monotonic, verbose=False, d
     """
     http = ThreadingHTTPServer(('127.0.0.1', port), ViewerHandler)
     http.verbose, http.debug = verbose or debug, debug
+    http.pdf_response = threading.BoundedSemaphore()
     http.pdf_source = PDFSource(pdf, clock=clock) if pdf is not None else None
     return http
 

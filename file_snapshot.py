@@ -7,8 +7,16 @@ from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
+import stat
 import threading
 import time
+
+
+MAX_PDF_BYTES = 64 * 1024 * 1024
+
+
+class PDFTooLarge(ValueError):
+    """The configured file exceeds the viewer's snapshot limit."""
 
 
 class NotReady(OSError):
@@ -42,7 +50,8 @@ def snapshot_stream(path):
             sharing violation. POSIX opening does not exclude other writers.
     """
     if os.name != 'nt':
-        with path.open('rb') as stream:
+        # A replacement may change the inode type after checking the pathname.
+        with open(path, 'rb', opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as stream:
             yield stream
         return
 
@@ -88,15 +97,22 @@ def read_snapshot(path):
         tuple[bytes, tuple]: Complete bytes and their handle-derived version key.
 
     Raises:
-        NotReady: The open file's metadata or length changed during the read.
+        NotReady: The handle is not a regular file or changed during the read.
+        PDFTooLarge: The open file exceeds MAX_PDF_BYTES.
         OSError: Opening, reading, or querying the stream failed.
 
     The caller must compare the captured identity with the current pathname to
     detect replacement; this function only checks the captured open file.
     """
     with snapshot_stream(path) as stream:
-        before = identity(os.fstat(stream.fileno()))
-        data = stream.read()
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise NotReady('PDF is not a regular file')
+        before = identity(info)
+        if info.st_size > MAX_PDF_BYTES:
+            raise PDFTooLarge(f'PDF exceeds the viewer file size limit ({MAX_PDF_BYTES:,} bytes)')
+        # Read at most one byte past the observed size to detect a growing file.
+        data = stream.read(info.st_size + 1)
         after = identity(os.fstat(stream.fileno()))
     if before != after or len(data) != after[2]:
         raise NotReady('PDF changed while being read')
@@ -160,6 +176,7 @@ class PDFSource:
         Raises:
             NotReady: File is missing, changing, unreadable, or write-locked, or
                 its pathname was replaced during capture. Callers may retry.
+            PDFTooLarge: The file exceeds MAX_PDF_BYTES.
         """
         with self._lock:
             status = self.status()
