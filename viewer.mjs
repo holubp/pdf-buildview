@@ -1,4 +1,4 @@
-/** Browser UI for the PDF.js coordinate viewer. PDF replacements render offscreen. */
+/** Browser UI for PDF BuildView. PDF replacements render offscreen. */
 import { AutoRefresh, ReloadController, fileSource, serverSource,
   formatCoordinates, isEditable } from './viewer-core.mjs';
 import { CROSSHAIR_STEPS, SHORTCUTS, displayChord, eventChord, resolveKeybindings } from './viewer-keybindings.mjs';

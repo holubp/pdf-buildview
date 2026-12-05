@@ -2,7 +2,7 @@
 
 ## Project and layout
 
-This general-purpose browser PDF viewer was developed with (La)TeX and TikZ
+PDF BuildView is a general-purpose browser PDF viewer developed with (La)TeX and TikZ
 workflows in mind. It supports reading, navigation, and copying page coordinates
 in cm, mm, or inches for positioning elements on a page. There is no package
 manager or build step.

@@ -25,6 +25,7 @@ have_pdf=false
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --help|-h)
+            echo 'PDF BuildView local server'
             echo 'Usage: sh run.sh [-v|--verbose] [-d|--debug] [--port PORT] [--config FILE] [--] [PDF]'
             echo '  -v, --verbose  Show HTTP requests and responses.'
             echo '  -d, --debug    Also show browser rendering diagnostics in the terminal.'

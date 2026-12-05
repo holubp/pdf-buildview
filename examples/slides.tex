@@ -1,0 +1,36 @@
+\documentclass[aspectratio=169]{beamer}
+\usepackage{tikz}
+\setbeamertemplate{navigation symbols}{}
+\definecolor{ink}{HTML}{17354A}
+\definecolor{accent}{HTML}{AE421E}
+\definecolor{guide}{HTML}{BCD2D8}
+
+% Use this small version of the placement helper inside a Beamer background
+% template. The anchor defaults to the top left of the content.
+\newcommand{\PlaceBG}[3][]{%
+  \tikz[overlay,remember picture,yscale=-1,shift={(current page.north west)}]{%
+    \node[anchor=north west,inner sep=0pt,outer sep=0pt,#1] at (#2) {#3};}}
+\newcommand{\targetmark}{\tikz{\draw[accent,thick,fill=white] (0,0) circle (2.5mm);
+                                  \fill[accent] (0,0) circle (1mm);}}
+
+\begin{document}
+\usebackgroundtemplate{%
+  \begin{tikzpicture}[overlay,remember picture,yscale=-1,shift={(current page.north west)}]
+    \fill[ink] (0,0) rectangle (16,1.65);
+    \node[anchor=west,text=white,font=\Large\bfseries] at (.7,.8) {Placing a label on a slide};
+    \foreach \x in {2,4,...,14}{
+      \draw[guide] (\x,2.25) -- (\x,7.65);
+      \node[above,text=ink,font=\scriptsize] at (\x,2.25) {\x\,cm};}
+    \foreach \y in {3,4,...,7}{
+      \draw[guide] (1.45,\y) -- (15.25,\y);
+      \node[left,text=ink,font=\scriptsize] at (1.45,\y) {\y\,cm};}
+    \node[anchor=south west,text=accent,font=\small\bfseries] at (7.85,3.68) {Label anchor};
+    \node[anchor=west,text=ink,font=\small] at (.7,8.35)
+      {Measure from the top left: right for $x$, down for $y$.};
+  \end{tikzpicture}%
+  \PlaceBG[anchor=center]{7.62cm,3.81cm}{\targetmark}%
+}
+\begin{frame}[plain]
+  \null
+\end{frame}
+\end{document}

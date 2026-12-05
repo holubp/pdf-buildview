@@ -1,4 +1,4 @@
-"""Local-only PDF viewer server with one optional, fixed, reloadable PDF source."""
+"""PDF BuildView local server for reading PDFs and previewing rebuilt documents."""
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json

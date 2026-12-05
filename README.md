@@ -1,19 +1,52 @@
-# pdfjs-coordinates
+# PDF BuildView
 
-A general-purpose, browser-based PDF viewer powered by PDF.js. Read and select
-text, navigate with thumbnails and bookmarks, and follow links within a PDF
-or open web links after reviewing their addresses.
+**A browser PDF viewer that keeps your place through rebuilds.**
 
-The viewer was developed with (La)TeX and TikZ workflows in mind. Reload a
-PDF after recompiling, keep your page, zoom, and scroll position, and use
-Coordinates mode to copy measurements in cm, mm, or inches for placing TikZ
-elements. The local server can refresh the PDF automatically as it changes.
+Open a generated PDF once and keep working on its source. When your build
+rewrites or replaces the file, PDF BuildView refreshes the document at the
+same page, zoom, and scroll position. If the new file is incomplete or
+unreadable, the viewer shows a warning and keeps the last readable PDF open,
+including pages you haven't visited yet.
+
+Use it with a LaTeX compiler, a report generator, or any program that writes
+successive PDFs to the same path. When reading any PDF, you can select text,
+follow links, and navigate with thumbnails, bookmarks, or the keyboard.
+Rendering happens in your browser with [PDF.js](https://mozilla.github.io/pdf.js/).
+For auto-refresh, the browser checks the file through the optional local Python server.
+For precise slide layouts, [copy coordinates from a Beamer slide straight into TikZ](#place-beamer-and-tikz-elements-from-the-top-left).
+
+## Live preview with latexmk
+
+In the directory containing your document, start a continuous build.
+
+```sh
+latexmk -pdf -pvc -view=none slides.tex
+```
+
+Once the first build has produced `slides.pdf`, open a second terminal in the
+same directory and point the launcher at the **output PDF**.
+
+```sh
+sh /path/to/pdf-buildview/run.sh slides.pdf
+```
+
+Open the loopback URL printed in the second terminal. Leave **Auto-refresh**
+checked, move to a page, then edit and save your TeX source. The first terminal
+runs the compiler and PDF BuildView picks up the resulting file. If you use an
+output directory, pass its actual path, for example `build/slides.pdf`.
+
+The `-pvc` option keeps latexmk watching the sources. The `-view=none` option
+lets PDF BuildView serve as your previewer. For XeLaTeX or LuaLaTeX, use
+`-xelatex` or `-lualatex` in place of `-pdf`. Other generators need only
+produce the file. [latexmk manual](https://mirrors.ctan.org/support/latexmk/latexmk.pdf)
 
 ## Start the viewer
 
-Python 3 and a modern browser are required for the supplied launcher. No package
-installation or build step is needed; PDF.js and its matching worker are bundled
-in `pdfjs/`.
+Use Python 3 and a modern browser. PDF.js and its matching worker are bundled
+in `pdfjs/`. The viewer has no package installation or build step.
+
+On Linux, macOS, Android with Termux, or Windows with Cygwin, run the shell
+launcher from the viewer directory.
 
 ```sh
 sh run.sh
@@ -27,6 +60,13 @@ including when that PDF lives outside the repository. Without a filename, use
 **Choose File** or drag a PDF onto the page. Relative filenames resolve from the
 directory where you run the command, not the repository directory. `--` ends
 options if a filename starts with `-`.
+
+On native Windows, run the Python server directly from PowerShell or Command
+Prompt in the viewer directory.
+
+```powershell
+py -3 server.py "C:\work\slides.pdf"
+```
 
 Under Cygwin, both Cygwin and quoted Windows paths work:
 
@@ -97,6 +137,10 @@ enabled by the server administrator.
 PDF while dropdowns, buttons, or checkboxes retain focus. Left and Right keep
 their normal behavior in focused dropdowns and inputs, and resize the focused
 navigation divider. Text editing and Ctrl+Shift+Arrow keep their usual shortcuts.
+
+On phones and tablets, tap **Prev** or **Next** to turn pages in Read mode.
+In Coordinates mode you can also swipe horizontally with one finger. Hardware
+volume buttons cannot scroll or turn pages in PDF BuildView.
 
 In Read, the cursor changes to a hand over active links.
 Page turns and links add their starting view to the history, including links
@@ -265,18 +309,42 @@ canvas sample and browser version. On Windows, mention whether you used Cygwin
 or native Windows Python. For a missed tap, switch to Read mode and report the
 touch and link-hit lines after tapping the link.
 
-## Positioning TikZ elements on a page
+## Place Beamer and TikZ elements from the top left
 
-In Coordinates mode, the origin is the displayed page's top left. X increases
-to the right and Y increases downward. The TikZ overlay below uses the same
-origin and directions so you can paste a copied coordinate into the node
-position.
+Switch to **Coordinates** (default shortcut **M**) and choose **cm**, **mm**, or
+**in**. Hover to measure a point from the slide's top-left corner, with X
+increasing to the right and Y increasing down the page. A click copies the TikZ coordinate
+with parentheses when **Auto-copy** is on. **Shift+click** explicitly copies
+just `x,y`, including the units, ready to paste into a macro argument.
+
+![PDF BuildView in Coordinates mode measuring the anchor on a Beamer slide at 7.62 cm from the left and 3.81 cm from the top](docs/images/buildview-beamer.png)
+
+This line in the example slide centres the marker on the measured point.
+
+```latex
+\PlaceBG[anchor=center]{7.62cm,3.81cm}{\targetmark}
+```
+
+[Open the standalone Beamer example](examples/slides.tex) and try it with
+the two-terminal recipe above. Its preamble defines a small version of
+`\PlaceBG` for use inside a Beamer background template. With no anchor option,
+the top-left corner of the content lands on the point. The same top-left
+placement works in plain TikZ.
 
 ```latex
 \begin{tikzpicture}[remember picture,overlay,
-    yscale=-1, shift={(current page.north west)}]
-    \node at (4cm,9.77cm) {test};
+    yscale=-1,shift={(current page.north west)}]
+  \node[anchor=north west,inner sep=0pt] at (7.62cm,3.81cm) {Directory map};
 \end{tikzpicture}
+```
+
+These two calls come from a Beamer presentation using custom image helpers.
+The first places the map's node at a measured top-left coordinate. The second
+positions an image by its centre, with a 2 cm vertical offset from the slide centre.
+
+```latex
+\PlaceBGImage{12.5cm,1.0cm}{width=3.5cm}{figures/directory-map-5-0-med-nolabels.png}
+\PlaceImageCenter[$(current page.center)+(0,2cm)$]{width=15.5cm}{figures/data-architecture-1-crop.pdf}
 ```
 
 ## Development and verification
@@ -309,8 +377,9 @@ python3 -m py_compile server.py file_snapshot.py
 Tests cover real local HTTP requests and shell subprocesses, plus browser UI
 behavior using DOM/PDF.js fakes. Native Windows writer/mapping tests skip on other
 runtimes. Cygwin conversion tests use stubs and are not actual Cygwin validation.
-Real Firefox/Chrome rendering, clipboard permissions, touch behavior, and native
-Windows/Cygwin behavior still require checks on those platforms.
+GitHub Actions exercises rendering, clipboard interactions, navigation, and
+reload in Chrome and Firefox on Linux. Native Windows file sharing, Cygwin
+path handling, and touch gestures on physical devices require platform checks.
 
 For architecture and platform verification steps, see [DEVELOPMENT.md](DEVELOPMENT.md).
 If pytest is already installed, `python3 -m pytest -q` runs the same Python tests.

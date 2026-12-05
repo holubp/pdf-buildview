@@ -5,7 +5,8 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PDF.js Cursor Coordinates Viewer</title>
+  <title>PDF BuildView</title>
+  <meta name="description" content="A browser PDF viewer that keeps your place through rebuilds and lets you copy page coordinates for Beamer and TikZ.">
   <style>
     body { font-family: Arial, margin: 20px; }
     #controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
@@ -298,7 +299,7 @@
 
   <dialog id="helpOverlay" aria-labelledby="helpTitle">
     <div id="helpOverlayContent">
-      <h2 id="helpTitle">Viewer Controls &amp; Hotkeys</h2>
+      <h2 id="helpTitle">PDF BuildView controls and shortcuts</h2>
       <ul>
         <li><strong>Load PDF</strong>: Click or drag &amp; drop</li>
         <li><strong>Jump to page</strong>: Edit the page number and press Enter or Go.</li>
