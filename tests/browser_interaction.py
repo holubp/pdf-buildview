@@ -137,6 +137,8 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     def node(element_id):
         return browser.find_element(By.ID, element_id)
     if not fixed:
+        # The HTML input exists before the dynamically imported viewer binds it.
+        wait.until(lambda _: node("startupStatus").text == "Choose or drop a PDF to get started.")
         node("fileInput").send_keys(str(pdf))
     wait.until(lambda _: node("pageIndicator").get_attribute("textContent") == "Page 1 / 2")
     mode = Select(node("modeSelect"))
@@ -381,12 +383,12 @@ with tempfile.TemporaryDirectory() as work, contextlib.ExitStack() as stack:
         for url, fixed in [(static_url, False), (fixed_url, True)]:
             check(browser, url, pdf, external_url, requests, fixed=fixed)
         browser.get(configured_url)
-        browser.find_element(By.ID, "fileInput").send_keys(str(pdf))
         wait = WebDriverWait(browser, 12, poll_frequency=0.1)
-        indicator = browser.find_element(By.ID, "pageIndicator")
-        wait.until(lambda _: indicator.get_attribute("textContent") == "Page 1 / 2")
         next_button = browser.find_element(By.ID, "nextPage")
         wait.until(lambda _: next_button.get_attribute("title") == "Next page (J)")
+        browser.find_element(By.ID, "fileInput").send_keys(str(pdf))
+        indicator = browser.find_element(By.ID, "pageIndicator")
+        wait.until(lambda _: indicator.get_attribute("textContent") == "Page 1 / 2")
         browser.execute_script("arguments[0].focus({preventScroll: true})", next_button)
         ActionChains(browser).send_keys(Keys.RIGHT, "m").perform()
         assert indicator.get_attribute("textContent") == "Page 1 / 2"
