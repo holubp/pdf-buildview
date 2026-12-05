@@ -1,6 +1,7 @@
 /** Browser UI for the PDF.js coordinate viewer. PDF replacements render offscreen. */
 import { AutoRefresh, ReloadController, fileSource, serverSource,
-  formatCoordinates, isEditable, isReloadKey } from './viewer-core.mjs';
+  formatCoordinates, isEditable } from './viewer-core.mjs';
+import { CROSSHAIR_STEPS, SHORTCUTS, displayChord, eventChord, resolveKeybindings } from './viewer-keybindings.mjs';
 import { createNavigationPanels } from './viewer-panels.mjs';
 import { createPageSurface } from './viewer-page-surface.mjs';
 import { installUrlParse } from './pdfjs-url-compat.mjs';
@@ -46,8 +47,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
         if (limited) reportLink('Some PDF links were omitted because this page exceeded the link limit.');
       }
     } });
-  let mode = 'coordinates', viewGeneration = 0, coordinatePinch, pointerView, hoverPoint;
-  modeSelect.value = mode;
+  let mode, viewGeneration = 0, coordinatePinch, pointerView, hoverPoint;
   const autoRefresh = el('autoRefresh');
   const DPR = win.devicePixelRatio || 1;
   const zoomSteps = Array.from(zoomSelect.options).map(option => Number(option.value));
@@ -363,9 +363,11 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
 
   async function metadata(optional = false) {
     const response = await fetcher('/api/source', { cache: 'no-store' });
-    if (optional && response.status === 404) return { available: false };
+    if (optional && (response.status === 404 || (response.ok &&
+        response.headers?.get('Content-Type')?.toLowerCase().startsWith('text/html')))) return { available: false };
     if (!response.ok) throw Error(`Server source request returned HTTP ${response.status}`);
     const status = await response.json();
+    if (typeof status?.available !== 'boolean') throw Error('Invalid server source response');
     if (status.debug === true && !terminalDebug) {
       debug = terminalDebug = true;
       showDiagnostics();
@@ -645,6 +647,34 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   listen(closeHelpButton, 'click', closeHelp);
   listen(help, 'click', event => { if (event.target === help) closeHelp(); });
   listen(help, 'cancel', event => { event.preventDefault(); closeHelp(); });
+  let shortcutActions = new Map();
+  const toolbarShortcuts = new Set(['prevPage', 'nextPage', 'firstPage', 'lastPage', 'back', 'forward', 'mode']);
+  const pageShortcuts = {
+    prevPage: () => turnPage(-1),
+    nextPage: () => turnPage(1),
+    firstPage: () => choosePage({ page: 1 }),
+    lastPage: () => choosePage(() => ({ page: controller.active.doc.numPages })),
+    zoomIn: () => zoom(1),
+    zoomOut: () => zoom(-1),
+    scrollUp: () => win.scrollBy(0, -40),
+    scrollDown: () => win.scrollBy(0, 40),
+  };
+  function installShortcuts(overrides) {
+    const { actions, bindings } = resolveKeybindings(overrides);
+    const rows = [];
+    for (const [action, chords] of bindings) {
+      const [label] = SHORTCUTS[action];
+      const keys = chords.map(displayChord).join(', ');
+      const row = doc.createElement('li');
+      row.textContent = label + ' — ' + (keys || 'No shortcut');
+      rows.push(row);
+      const button = action === 'help' ? helpButton : ['prevPage', 'nextPage'].includes(action) ? el(action) : null;
+      if (button) button.title = keys ? label + ' (' + keys + ')' : label;
+    }
+    el('keyboardShortcuts').replaceChildren(...rows);
+    shortcutActions = actions;
+  }
+
   listen(doc, 'keydown', event => {
     if (pendingExternalLink) {
       if (event.key === 'Escape') { event.preventDefault(); closeExternalLink(); }
@@ -654,53 +684,36 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
       if (event.key === 'Escape') { event.preventDefault(); closeHelp(); }
       return;
     }
-    const key = event.key?.toLowerCase();
-    if (key === 'm') {
-      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey ||
-          event.altKey || isTextEditing(event.target)) return;
+    if (event.defaultPrevented || event.isComposing || isTextEditing(event.target)) return;
+    const action = shortcutActions.get(eventChord(event));
+    if (!action) return;
+    if (isEditable(event.target) && (event.key.startsWith('Arrow') || !toolbarShortcuts.has(action))) return;
+    if (action === 'mode') {
       event.preventDefault();
-      if (event.repeat) return;
-      const modes = Array.from(modeSelect.options, option => option.value);
-      setMode(modes[(modes.indexOf(mode) + 1) % modes.length]);
+      if (!event.repeat) {
+        const modes = Array.from(modeSelect.options, option => option.value);
+        setMode(modes[(modes.indexOf(mode) + 1) % modes.length]);
+      }
       return;
     }
-    if ((key === 'b' || key === 'f') && controller.active && !event.defaultPrevented &&
-        !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
-        !isTextEditing(event.target)) {
-      const [from, to] = key === 'b' ? [backViews, forwardViews] : [forwardViews, backViews];
+    if (action === 'reload') { event.preventDefault(); return controller.reload(); }
+    if (action === 'help') { event.preventDefault(); openHelp(); return; }
+    if (!controller.active) return;
+    if (action === 'back' || action === 'forward') {
+      const [from, to] = action === 'back' ? [backViews, forwardViews] : [forwardViews, backViews];
       if (!from.length && !pendingHistory) return;
       event.preventDefault();
       return restoreHistory(from, to);
     }
-    const letter = key === 'p' || key === 'n';
-    if (letter || ['pageup', 'pagedown', 'home', 'end'].includes(key)) {
-      if (!controller.active || event.defaultPrevented || event.isComposing ||
-          event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && !letter) ||
-          isTextEditing(event.target)) return;
+    if (Object.hasOwn(CROSSHAIR_STEPS, action)) {
+      if (mode !== 'coordinates') return;
+      const [dx, dy] = CROSSHAIR_STEPS[action];
       event.preventDefault();
-      if (key === 'home') return choosePage({ page: 1 });
-      if (key === 'end') return choosePage(() => ({ page: controller.active.doc.numPages }));
-      return turnPage(key === 'p' || key === 'pageup' ? -1 : 1);
+      updateOverlays(lastX + dx, lastY + dy);
+      return;
     }
-    if (isEditable(event.target)) return;
-    if (isReloadKey(event)) { event.preventDefault(); return controller.reload(); }
-    if (event.metaKey) return;
-    if (!event.altKey && !event.ctrlKey && !event.shiftKey && event.key?.toLowerCase() === 'h') {
-      openHelp(); event.preventDefault(); return;
-    }
-    if (!controller.active) return;
-    if (mode === 'coordinates' && event.altKey && !event.ctrlKey && !event.shiftKey && event.key.startsWith('Arrow')) {
-      const [dx, dy] = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[event.key] || [0, 0];
-      updateOverlays(lastX + dx, lastY + dy); event.preventDefault(); return;
-    }
-    if (event.ctrlKey && !event.altKey && !event.shiftKey && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
-      event.preventDefault(); return turnPage(event.key === 'ArrowLeft' ? -1 : 1);
-    }
-    if (event.ctrlKey && !event.altKey && !event.shiftKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
-      win.scrollBy(0, event.key === 'ArrowUp' ? -40 : 40); event.preventDefault(); return;
-    }
-    if (event.ctrlKey || event.altKey) return;
-    if (['+', '=', '-'].includes(event.key)) { event.preventDefault(); return zoom(event.key === '-' ? -1 : 1); }
+    event.preventDefault();
+    return pageShortcuts[action]();
   });
 
   let touchGesture, suppressTouchClick = false;
@@ -833,13 +846,22 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     touchGesture = coordinatePinch = null;
   }, { capture: true });
 
-  // Ordinary static hosting has no /api/source; discovery failure is harmless.
+  setMode(modeSelect.value);
+
+  // The initial source response also carries the administrator's shortcut settings.
   const initialIntent = selectionIntent;
   const ready = (async () => {
     startup('Checking for a PDF on the server…');
     let status;
-    try { status = await metadata(true); }
-    catch (error) {
+    try {
+      status = await metadata(true);
+      if (!disposed) installShortcuts(status.keybindings);
+    } catch (error) {
+      if (!disposed) {
+        const row = doc.createElement('li');
+        row.textContent = 'Keyboard shortcuts unavailable. Reload the tab to retry.';
+        el('keyboardShortcuts').replaceChildren(row);
+      }
       if (selectionIntent === initialIntent && !disposed) startup(`Could not check the server PDF: ${error.message}`);
       return;
     }

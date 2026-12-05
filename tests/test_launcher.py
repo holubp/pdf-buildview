@@ -33,10 +33,14 @@ class LauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             pdf = Path(directory) / '-my ü document.pdf'
             pdf.write_bytes(b'%PDF-test')
+            config = Path(directory) / 'viewer settings.json'
+            config.write_text('{"keybindings":{"reload":["ctrl+shift+l"],"nextPage":[]}}', encoding='utf-8')
             with socket.socket() as sock:
                 sock.bind(('127.0.0.1', 0))
                 port = sock.getsockname()[1]
-            process = subprocess.Popen(['sh', str(RUN), '-v', '--debug', '--port', str(port), '--', pdf.name], cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            process = subprocess.Popen(['sh', str(RUN), '-v', '--debug', '--port', str(port),
+                                        '--config', config.name, '--', pdf.name],
+                                       cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
                 for _ in range(60):
                     if process.poll() is not None:
@@ -46,6 +50,7 @@ class LauncherTests(unittest.TestCase):
                             state = json.load(response)
                             self.assertTrue(state['available'])
                             self.assertTrue(state['debug'])
+                            self.assertEqual(state['keybindings'], {'reload': ['Ctrl+Shift+L'], 'nextPage': []})
                         break
                     except OSError:
                         time.sleep(.05)
@@ -72,6 +77,24 @@ class LauncherTests(unittest.TestCase):
             finally:
                 process.terminate()
                 process.communicate(timeout=5)
+
+    def test_invalid_keybindings_fail_before_startup(self):
+        examples = [
+            ('{"keybindings":{"unknown":["X"]}}', 'unknown'),
+            ('{"keybindings":{"reload":["Escape"]}}', 'Escape'),
+            ('{"keybindings":{"reload":["R"],"help":["r"]}}', 'R'),
+            ('{"keybindings":{"reload":[],"reload":[]}}', 'reload'),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'viewer.json'
+            for content, invalid in examples:
+                with self.subTest(content=content):
+                    config.write_text(content, encoding='utf-8')
+                    result = subprocess.run(['sh', str(RUN), '--config', str(config)], capture_output=True,
+                                            text=True, timeout=5)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(invalid, result.stderr)
+                    self.assertNotIn('Traceback', result.stderr)
 
     def test_cygwin_converts_script_and_pdf_for_selected_python_runtime(self):
         # These are shell-boundary tests with stubs, not real Cygwin validation.
@@ -100,13 +123,16 @@ class LauncherTests(unittest.TestCase):
                     env = dict(os.environ, PYTHON=str(interpreter), TEST_RUNTIME=runtime,
                                TEST_ARGS=str(arguments), TEST_CONVERSIONS=str(conversions),
                                PATH=str(directory) + os.pathsep + os.environ['PATH'])
-                    result = subprocess.run(['sh', str(RUN), filename], cwd=directory, env=env, capture_output=True, text=True)
+                    config = r'C:\work\viewer settings.json'
+                    result = subprocess.run(['sh', str(RUN), '--config', config, filename], cwd=directory,
+                                            env=env, capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     forwarded = json.loads(arguments.read_text())
                     self.assertEqual(forwarded[-1], 'converted:' + filename)
+                    self.assertIn('--config=converted:' + config, forwarded)
                     self.assertTrue(forwarded[0].startswith('converted:'))
                     calls = [json.loads(line) for line in conversions.read_text().splitlines()]
-                    self.assertEqual(len(calls), 2)
+                    self.assertEqual(len(calls), 3)
                     self.assertTrue(all(call[0] == ('-aw' if runtime == 'nt' else '-au') for call in calls))
 
     def test_python_is_an_executable_not_a_shell_expression(self):

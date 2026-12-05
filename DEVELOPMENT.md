@@ -147,9 +147,26 @@ Reload captures page, zoom, and window/container scroll position independently
 of the new-file Retain viewport option. Replacement page numbers are clamped to
 available pages, and browsers clamp scroll offsets to available dimensions.
 Zoom synchronization uses exact HTML option strings, including `1.0` and `2.0`.
-P/N, Page Up/Page Down, and Home/End navigate with toolbar controls focused.
+P/N, Page Up/Page Down, and Home/End (with or without Ctrl) navigate with toolbar
+controls focused. Horizontal arrows also navigate, with the native arrow
+behavior preserved in inputs and dropdowns. The navigation divider handles its
+own horizontal arrows before the document-wide handler.
 The handler cancels the browser default synchronously for any handled page key.
 Relative turns and End use the current document when their queued command runs.
+
+The launcher passes `--config` to Python after resolving Cygwin path syntax for
+the selected interpreter. With no explicit path, Python looks for
+`viewer.json` beside `server.py`. Python accepts `//` line comments and
+validates the configuration before opening the socket. The `/api/source`
+response includes the canonical shortcut overrides. The client takes them
+from its initial discovery request, or
+uses the built-in catalog for static hosting. Application keyboard shortcuts
+activate when discovery succeeds or confirms static hosting. If discovery
+fails, Help reports that shortcuts are unavailable and the viewer controls
+remain usable. Reload the tab to retry. The same effective map controls
+dispatch, Help, and toolbar titles. The
+catalog test checks the examples in the bundled file against the browser
+defaults and verifies that the shipped template applies no overrides.
 
 The page number form accepts an in-range integer. Enter and Go submit through
 the same navigation path. A valid submission ends field editing so page shortcuts

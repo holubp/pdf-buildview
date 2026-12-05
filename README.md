@@ -67,18 +67,21 @@ limits reduce memory use. PDF parsing can still take time or fail.
 
 ## Controls
 
+The table lists the default shortcuts. Open **Help** to see the shortcuts
+enabled by the server administrator.
+
 | Action | Control |
 | --- | --- |
 | Open PDF | Choose File, drag/drop, or supply a filename to `run.sh` |
 | Re-read current PDF | **R**, without Ctrl/Alt/Shift/Command |
 | Automatic refresh | **Auto-refresh** checkbox, on by default for a server PDF |
-| Previous/next page | Buttons, **P/N**, **Page Up/Page Down**, **Ctrl+Left/Right**, or a one-finger horizontal swipe in Coordinates |
-| First/last page | **Home/End** |
+| Previous/next page | Buttons, **Left/Right**, **P/N**, **Page Up/Page Down**, **Ctrl+Left/Right**, or a one-finger horizontal swipe in Coordinates |
+| First/last page | **Home/End** or **Ctrl+Home/Ctrl+End** |
 | Jump to a page | Edit the page number at the top right and press **Enter** or **Go** |
 | Back/forward through views | **B** / **F** restore the page, zoom, and scroll position |
 | Browse page previews or bookmarks | **Thumbnails** or **Bookmarks**, then choose a page with a click, **Enter**, or **Space** |
 | Resize navigation column | Drag the divider, or focus it and use **Left/Right** |
-| Page interaction | **Mode** dropdown or **M** to cycle modes. **Coordinates** (default) measures positions. **Read** enables text selection. |
+| Page interaction | **Mode** dropdown or **M** to cycle modes. **Read** (default) enables text selection and links. **Coordinates** measures positions. |
 | Copy PDF text | In **Read**, drag across text or long-press and adjust selection handles, then use the browser’s Copy command |
 | Follow a PDF reference | In **Read**, click or tap an internal link, or focus it with **Tab** and press **Enter** |
 | Open a web link | In **Read**, activate the link, review the full HTTP(S) address, and choose **Open in new tab** or **Cancel** |
@@ -87,12 +90,13 @@ limits reduce memory use. PDF parsing can still take time or fail.
 | Move crosshair | Mouse, or **Alt+Arrow** in one CSS-pixel increments |
 | Copy coordinates | Click with **Auto-copy** checked |
 | Copy without parentheses | **Shift+click**, including with Auto-copy unchecked |
-| Scroll | Browser scrolling, arrow keys, or **Ctrl+Up/Down** for vertical scrolling |
+| Scroll | Browser scrolling, **Up/Down**, or **Ctrl+Up/Down** for vertical scrolling |
 | Help | Help button or **H**; **Esc** closes it |
 
-**P/N**, **Page Up/Page Down**, and **Home/End** navigate the PDF while
-dropdowns, buttons, or checkboxes retain focus. Arrow keys still change a focused
-dropdown option. Text editing and Ctrl+Shift+Arrow keep their usual shortcuts.
+**P/N**, **Page Up/Page Down**, **Home/End**, and **Ctrl+Home/Ctrl+End** navigate the
+PDF while dropdowns, buttons, or checkboxes retain focus. Left and Right keep
+their normal behavior in focused dropdowns and inputs, and resize the focused
+navigation divider. Text editing and Ctrl+Shift+Arrow keep their usual shortcuts.
 
 In Read, the cursor changes to a hand over active links.
 Page turns and links add their starting view to the history, including links
@@ -112,6 +116,61 @@ width and can be resized from 10% to 50%. The arrow keys resize the column in
 five-percentage-point steps when the divider has focus. Deeply nested bookmarks
 can be scrolled horizontally in a narrow panel. The PDF remains scrollable
 beside the panels.
+
+## Configure keyboard shortcuts
+
+Edit the bundled [`viewer.json`](viewer.json) next to `run.sh`. It lists every
+default shortcut as a commented example. Remove `//` from the settings you
+want to change, then put commas between active settings. The launcher picks
+up this file automatically, even when started from another directory.
+
+To keep your own settings in a separate file, pass its path with `--config`.
+Relative command-line paths resolve from the directory where you run the
+command. Config files use UTF-8 JSON with optional `//` line comments.
+
+```sh
+sh run.sh --config my-viewer.json /path/to/document.pdf
+```
+
+```json
+{
+  "keybindings": {
+    "prevPage": ["A", "ArrowLeft"],
+    "nextPage": ["D", "ArrowRight"],
+    "firstPage": ["Ctrl+Home"],
+    "lastPage": ["Ctrl+End"],
+    "reload": ["Ctrl+Shift+R"],
+    "crosshairUp": []
+  }
+}
+```
+
+Each array replaces that action’s shortcuts. An empty array disables its
+shortcuts and an omitted action keeps its defaults. If an assigned chord
+matches another action’s default, the explicit assignment wins. Duplicate
+explicit chords and invalid configuration are reported at startup. Restart
+the server after editing the file, then reload the viewer tab.
+
+| Actions | Configuration names |
+| --- | --- |
+| Page navigation | `prevPage`, `nextPage`, `firstPage`, `lastPage` |
+| View history and viewer controls | `back`, `forward`, `mode`, `reload`, `help` |
+| Zoom and scroll | `zoomIn`, `zoomOut`, `scrollUp`, `scrollDown` |
+| Crosshair movement in Coordinates | `crosshairLeft`, `crosshairRight`, `crosshairUp`, `crosshairDown` |
+
+Use letters A–Z, digits 0–9, F1–F12, arrow keys such as `ArrowRight`,
+`Home`, `End`, `PageUp`, `PageDown`, `Plus`, `Equal`, or `Minus`.
+Prefix a key with any combination of `Ctrl`, `Alt`, `Shift`, and `Meta`,
+joined by `+`. The browser matches the key produced by your keyboard layout
+and requires the listed modifiers. Use `Shift+Plus` when typing `+`
+requires Shift. The browser or operating system may
+reserve certain combinations. Native text editing, Tab, Enter, Space, and
+Escape keep their existing behavior.
+
+You can configure shortcuts even if you open PDFs manually. Windows and
+Cygwin-style config paths are accepted when running the launcher in Cygwin.
+If the bundled file is absent and no explicit file is supplied, the viewer
+uses its defaults. Static hosting also uses the built-in defaults.
 
 Thumbnails scroll to the current page when opened or when the displayed page
 changes. Scroll the panel to browse other pages. Choosing a thumbnail or an
@@ -142,7 +201,7 @@ page instead of reporting success.
 
 ## Re-reading and generated PDFs
 
-**R** reads fresh contents from the active source:
+The reload shortcut (**R** by default) reads fresh contents from the active source:
 
 - A PDF configured on the server is re-read from its pathname in Firefox and
   Chrome. It opens automatically when the viewer starts.
@@ -162,7 +221,7 @@ to opening a different file. If the replacement has fewer pages or smaller page
 dimensions, page/scroll positions are clamped only as necessary.
 
 **Auto-refresh** polls the server PDF once per second by default. Uncheck it to
-stop automatic retries and polling. The first open can still finish and **R**
+stop automatic retries and polling. The first open can still finish and the reload shortcut
 can still re-read the server PDF. File handles and ordinary file selections
 suspend polling and show a disabled checkbox. The server waits
 for at least two seconds without changes to file identity, size, or modification

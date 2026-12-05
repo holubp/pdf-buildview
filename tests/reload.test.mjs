@@ -209,15 +209,6 @@ test('automatic poll skips unchanged version, retries invalid candidate, and nev
   poll.setEnabled(false);
 });
 
-test('R ignores editable targets and browser modifier shortcuts', () => {
-  assert.ok(exists, 'keyboard predicate is missing');
-  const event = { key: 'r', target: { tagName: 'CANVAS' } };
-  assert.equal(api.isReloadKey(event), true);
-  for (const modifier of ['ctrlKey', 'altKey', 'metaKey', 'shiftKey']) assert.equal(api.isReloadKey({ ...event, [modifier]: true }), false);
-  for (const tagName of ['INPUT', 'SELECT', 'TEXTAREA']) assert.equal(api.isReloadKey({ ...event, target: { tagName } }), false);
-  assert.equal(api.isReloadKey({ ...event, target: { isContentEditable: true } }), false);
-});
-
 test('R queued during a pending selection cannot restore the preceding source', async () => {
   const h = harness(); await h.controller.select(h.source);
   const gate = deferred();

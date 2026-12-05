@@ -212,8 +212,8 @@
   <div id="controls">
     <button id="openFile" type="button">Choose File</button>
     <input type="file" id="fileInput" accept="application/pdf,.pdf" hidden>
-    <button id="prevPage" title="Previous page (P, Page Up or Ctrl+Left)">Prev</button>
-    <button id="nextPage" title="Next page (N, Page Down or Ctrl+Right)">Next</button>
+    <button id="prevPage" title="Previous page">Prev</button>
+    <button id="nextPage" title="Next page">Next</button>
     <select id="zoomSelect" title="Zoom Level">
       <option value="0.5">50%</option>
       <option value="1.0">100%</option>
@@ -224,8 +224,8 @@
       <option value="12.0">1200%</option>
     </select>
     <label>Mode <select id="modeSelect">
-      <option value="coordinates" selected>Coordinates</option>
-      <option value="read">Read</option>
+      <option value="coordinates">Coordinates</option>
+      <option value="read" selected>Read</option>
     </select></label>
     <label>Units <select id="unitSelect" aria-label="Coordinate units">
       <option value="cm" selected>cm</option>
@@ -237,7 +237,7 @@
     <label><input type="checkbox" id="retainViewport" checked> Retain viewport</label>
     <button id="thumbnailsToggle" type="button" aria-controls="thumbnailsPanel" aria-expanded="false">Thumbnails</button>
     <button id="bookmarksToggle" type="button" aria-controls="bookmarksPanel" aria-expanded="false">Bookmarks</button>
-    <button id="helpBtn" title="Help (H or Esc)">Help</button>
+    <button id="helpBtn" title="Help">Help</button>
     <form id="pageJump">
       <button id="goPage" type="submit" disabled>Go</button>
       <label for="pageNumber">Page</label>
@@ -272,7 +272,7 @@
          aria-valuetext="20% of window width" tabindex="0" hidden></div>
     <div id="pdfArea">
       <div id="canvasContainer">
-        <div id="canvasWrapper" data-mode="coordinates">
+        <div id="canvasWrapper" data-mode="read">
           <div id="pdfCanvas"></div>
           <div id="overlayCanvas" hidden aria-hidden="true"></div>
           <div id="pageSurface"></div>
@@ -301,29 +301,27 @@
       <h2 id="helpTitle">Viewer Controls &amp; Hotkeys</h2>
       <ul>
         <li><strong>Load PDF</strong>: Click or drag &amp; drop</li>
-        <li><strong>Prev Page</strong>: <kbd>P</kbd>, <kbd>Page Up</kbd> or <kbd>Ctrl+Left</kbd></li>
-        <li><strong>Next Page</strong>: <kbd>N</kbd>, <kbd>Page Down</kbd> or <kbd>Ctrl+Right</kbd></li>
         <li><strong>Jump to page</strong>: Edit the page number and press Enter or Go.</li>
-        <li><strong>View history</strong>: B goes back and F goes forward, restoring page, zoom and scroll.</li>
-        <li><strong>First / Last Page</strong>: <kbd>Home</kbd> / <kbd>End</kbd></li>
+        <li><strong>View history</strong>: Going back or forward restores page, zoom and scroll.</li>
         <li><strong>Thumbnails and Bookmarks</strong> open the left navigation panels. Select a preview or bookmark to go to its page.</li>
         <li>Drag the divider or focus it and press Left or Right to resize the panels.</li>
-        <li><strong>Mode</strong>: Press <kbd>M</kbd> to cycle through modes. Coordinates measures and copies positions. In Read, drag across or long-press embedded text to select it and use the browser’s Copy command. Pan with one finger.</li>
+        <li><strong>Mode</strong>: Use the Mode dropdown to switch modes. Coordinates measures and copies positions. In Read (the default), drag across or long-press embedded text to select it and use the browser’s Copy command. Pan with one finger.</li>
         <li><strong>PDF references</strong>: In Read, click or tap an internal link, or use Tab and Enter. The cursor changes to a hand over active links. Internal links keep your current zoom.</li>
         <li><strong>Web links</strong>: In Read, review the full HTTP or HTTPS address and choose Cancel or Open in new tab.</li>
         <li>Image-only pages remain visible and measurable. Read selects embedded PDF text.</li>
-        <li><strong>Move Crosshair</strong>: <kbd>Alt+‹/›/^/ˇ</kbd></li>
-        <li><strong>Scroll</strong>: Arrow keys or <kbd>Ctrl+Up/Down</kbd></li>
-        <li><strong>Zoom</strong>: <kbd>+</kbd> / <kbd>-</kbd> or dropdown</li>
+        <li><strong>Scroll</strong>: Use Up and Down for native scrolling.</li>
+        <li><strong>Zoom</strong>: Choose a value from the Zoom dropdown.</li>
         <li><strong>Auto-copy</strong>: Click to copy coords if checked</li>
         <li><strong>Retain viewport</strong>: Keep page &amp; zoom on new load</li>
-        <li><strong>Reload</strong>: <kbd>R</kbd> reads fresh contents; keeps page, zoom and position</li>
+        <li><strong>Reload</strong>: Reloading reads fresh contents and keeps page, zoom and position.</li>
         <li><strong>Auto-refresh</strong>: Watch the server PDF once per second by default. Uncheck to stop polling.</li>
         <li><strong>Units</strong>: cm (default), mm or in</li>
         <li><strong>Shift+click</strong>: Copy coordinates without parentheses, even with Auto-copy off</li>
         <li>Direct reload needs browser file-handle support or a server started with <code>sh run.sh document.pdf</code>.</li>
-        <li><strong>Help</strong>: <kbd>H</kbd> or <kbd>Esc</kbd></li>
+        <li><strong>Help</strong>: Press <kbd>Esc</kbd> to close this dialog.</li>
       </ul>
+      <h3>Keyboard shortcuts</h3>
+      <ul id="keyboardShortcuts"><li>Loading shortcuts</li></ul>
       <button id="closeHelp" type="button" autofocus>Close</button>
     </div>
   </dialog>

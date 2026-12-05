@@ -10,11 +10,6 @@ export function isEditable(target) {
   return target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName);
 }
 
-export function isReloadKey(event) {
-  return event.key?.toLowerCase() === 'r' && !isEditable(event.target) &&
-    !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
-}
-
 export const SNAPSHOT_WARNING = "Reload failed: this file cannot be re-read directly in this browser. Choose or drop the updated PDF again, or restart the server with: sh run.sh '/path/to/document.pdf'.";
 
 export function validateEnvelope(bytes) {
@@ -199,7 +194,7 @@ export class ReloadController {
       if (candidate) await this.dispose(candidate);
       if (current()) {
         this.lastBusy = Boolean(error.busy);
-        this.report(`Reload failed: ${error.message}. Keeping the last readable PDF, if available. Retry with R or enable Auto-refresh for the server PDF.`);
+        this.report(`Reload failed: ${error.message}. Keeping the last readable PDF, if available. See Help for keyboard shortcuts, or enable Auto-refresh for the server PDF.`);
       }
       return false;
     } finally {

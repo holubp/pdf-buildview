@@ -1,5 +1,7 @@
 """Real HTTP tests for fixed-source serving and mutable PDF snapshots."""
 import json
+import shutil
+import subprocess
 import io
 from contextlib import redirect_stdout
 from types import SimpleNamespace
@@ -13,6 +15,50 @@ from urllib.error import HTTPError
 from urllib.request import urlopen, Request
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class KeybindingCatalogTests(unittest.TestCase):
+    def test_commented_default_config_is_loaded_beside_server_and_can_be_overridden(self):
+        import server
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'viewer.json').write_text(
+                '{\n  "keybindings": {\n    // "nextPage": ["N"]\n    "reload": ["J"] // Local binding\n  }\n}',
+                encoding='utf-8')
+            explicit = root / 'custom.json'
+            explicit.write_text('{"keybindings":{"reload":["K"]}}', encoding='utf-8')
+            fake = SimpleNamespace(server_port=8000, serve_forever=lambda: None, server_close=lambda: None)
+            with patch.object(server, 'ROOT', root), patch.object(server, 'create_server', return_value=fake) as create:
+                with redirect_stdout(io.StringIO()):
+                    server.main([])
+                    self.assertEqual(create.call_args.kwargs['keybindings'], {'reload': ['J']})
+                    server.main(['--config', str(explicit)])
+                    self.assertEqual(create.call_args.kwargs['keybindings'], {'reload': ['K']})
+            explicit.write_text('{"keybindings":{"reload":["R//text"]}}', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'R//text'):
+                server.read_keybindings(explicit)
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node to inspect browser defaults')
+    def test_browser_defaults_are_accepted_by_the_server_config(self):
+        from server import KEY_ACTIONS, read_keybindings
+        defaults = subprocess.check_output(['node', '--input-type=module', '-e',
+            'import { SHORTCUTS } from "./viewer-keybindings.mjs";'
+            'const keybindings = Object.fromEntries(Object.entries(SHORTCUTS)'
+            '.map(([action, [, ...chords]]) => [action, chords]));'
+            'process.stdout.write(JSON.stringify({keybindings}));'],
+            cwd=ROOT, timeout=5)
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'viewer.json'
+            config.write_bytes(defaults)
+            canonical = read_keybindings(config)
+            template = ROOT / 'viewer.json'
+            self.assertEqual(read_keybindings(template), {})
+            examples = [line.strip()[3:] for line in template.read_text(encoding='utf-8').splitlines()
+                        if line.strip().startswith('// "')]
+            config.write_text('{"keybindings":{' + ','.join(examples) + '}}', encoding='utf-8')
+            self.assertEqual(read_keybindings(config), canonical)
+        self.assertEqual(set(canonical), KEY_ACTIONS)
+        self.assertEqual(canonical, json.loads(defaults)['keybindings'])
 
 
 class ServerTests(unittest.TestCase):
@@ -147,13 +193,14 @@ class ServerTests(unittest.TestCase):
 
     def test_static_allowlist_and_mime(self):
         for path in ['/', '/viewer-entry.mjs', '/viewer.mjs', '/viewer-core.mjs', '/viewer-panels.mjs',
-                     '/viewer-page-surface.mjs', '/viewer-links.mjs', '/pdfjs-url-compat.mjs', '/pdfjs-worker.mjs',
+                     '/viewer-page-surface.mjs', '/viewer-links.mjs', '/viewer-keybindings.mjs',
+                     '/pdfjs-url-compat.mjs', '/pdfjs-worker.mjs',
                      '/pdfjs/pdf.mjs', '/pdfjs/pdf.worker.mjs']:
             with self.get(path) as response:
                 self.assertEqual(response.status, 200)
                 if path.endswith('.mjs'):
                     self.assertEqual(response.headers['Content-Type'], 'text/javascript; charset=utf-8')
-        for path in ['/server.py', '/AGENTS.md', '/.git/config', '/pdfjs/../server.py',
+        for path in ['/server.py', '/viewer.json', '/AGENTS.md', '/.git/config', '/pdfjs/../server.py',
                      '/api/pdf?path=/etc/passwd', '/viewer-panels.mjs?extra=1',
                      '/viewer-page-surface.mjs?extra=1', '/sub/viewer-page-surface.mjs', '/viewer-links.mjs?extra=1', '/pdfjs/pdf.sandbox.mjs', '/pdfjs/', '/%2e%2e/server.py']:
             with self.assertRaises(HTTPError) as caught:

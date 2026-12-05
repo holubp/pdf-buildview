@@ -14,6 +14,8 @@ Python and Node test suites cover server, source handling, and browser UI logic.
   navigation, zoom, and mouse/keyboard/touch handlers.
 - `viewer-core.mjs`: coordinate conversion, source readers, serialized reloads,
   retained full-document snapshots, and automatic-refresh control.
+- `viewer-keybindings.mjs`, `viewer.json`: keyboard defaults, override resolution,
+  and the administrator's commented configuration template.
 - `viewer-panels.mjs`: bounded thumbnails, internal bookmark destinations, and the
   independently toggled/resizable left navigation column.
 - `run.sh`, `server.py`, `file_snapshot.py`: launcher, local HTTP endpoints, and
@@ -28,7 +30,7 @@ Python and Node test suites cover server, source handling, and browser UI logic.
 
 ## Run locally
 
-Run `sh run.sh [--port PORT] [PDF]` and open the printed loopback URL. The optional
+Run `sh run.sh [--port PORT] [--config FILE] [PDF]` and open the printed loopback URL. The optional
 PDF path resolves from the caller's working directory; Cygwin converts Cygwin or
 Windows paths for the selected Python runtime. For static hosting, serve only
 viewer assets. A generic local HTTP server should bind explicitly to `127.0.0.1` and run
@@ -115,11 +117,16 @@ from syntax checks and disclose any that were not run.
   touch that opens an external-link prompt cannot also confirm it. Preserve
   native long-press selection, scrolling, and the pinch ownership guards.
 
-- Route P/N, PageUp/PageDown and Home/End before the broad editable-field guard
-  for non-text controls. Cancel handled defaults synchronously; protect actual
-  text entry, contenteditable, composition and reserved modifier combinations.
-  Preserve focus and native arrows, Tab, Space and Enter when unhandled. Tests
-  must use actual control tags/types and observable default cancellation.
+- Resolve global shortcuts from startup metadata before enabling dispatch. Use
+  the same effective bindings in Help and toolbar titles. Keep browser defaults
+  and the commented `viewer.json` examples in sync through the catalog test.
+  Keep the raw config outside the server asset allowlist. On a genuine settings
+  discovery failure, keep shortcuts inactive and explain how to retry in Help.
+- Route page shortcuts through non-text controls while preserving native arrows
+  in form inputs, dropdowns, and the navigation divider. Cancel handled defaults
+  synchronously. Protect actual text entry, contenteditable, composition, and
+  native Tab, Space, Enter and Escape behavior. Tests must use actual control
+  tags/types and observable default cancellation.
 - Enable server polling by default, keep session preference separate from checkbox
   capability state, and give startup one read/retry owner. Opt-out must also cancel startup
   retry waits and automatic retries; initial opening is not permission to poll

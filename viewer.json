@@ -1,0 +1,34 @@
+{
+  "keybindings": {
+    // All entries below show built-in defaults. Remove // from any setting to edit it.
+    // Use commas between active settings and omit the comma after the last one.
+    // Use [] to disable an action. Omitted settings keep their defaults.
+    // Combine a key with Ctrl, Alt, Shift, or Meta using +, as in "Ctrl+Shift+R".
+    // Use "Plus", "Equal", and "Minus" for the keys +, =, and -.
+
+    // Page navigation
+    // "prevPage": ["P", "Shift+P", "PageUp", "ArrowLeft", "Ctrl+ArrowLeft"]
+    // "nextPage": ["N", "Shift+N", "PageDown", "ArrowRight", "Ctrl+ArrowRight"]
+    // "firstPage": ["Home", "Ctrl+Home"]
+    // "lastPage": ["End", "Ctrl+End"]
+
+    // View history and viewer controls
+    // "back": ["B"]
+    // "forward": ["F"]
+    // "mode": ["M", "Shift+M"]
+    // "reload": ["R"]
+    // "help": ["H"]
+
+    // Zoom and scrolling
+    // "zoomIn": ["Plus", "Shift+Plus", "Equal", "Shift+Equal"]
+    // "zoomOut": ["Minus", "Shift+Minus"]
+    // "scrollUp": ["Ctrl+ArrowUp"]
+    // "scrollDown": ["Ctrl+ArrowDown"]
+
+    // Crosshair movement in Coordinates mode
+    // "crosshairLeft": ["Alt+ArrowLeft"]
+    // "crosshairRight": ["Alt+ArrowRight"]
+    // "crosshairUp": ["Alt+ArrowUp"]
+    // "crosshairDown": ["Alt+ArrowDown"]
+  }
+}

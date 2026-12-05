@@ -119,12 +119,12 @@ class Element {
   releasePointerCapture(id) { if (this.capturedPointer === id) this.capturedPointer = null; }
 }
 
-function setup({ server = false, picker, metadata, pdfResponse, clipboardError = false, dpr = 2,
+function setup({ server = false, picker, metadata, sourceResponse, pdfResponse, clipboardError = false, dpr = 2,
   innerWidth = 1200, configurePDF, annotations, renderText, clipboardWrite, debug = false } = {}) {
   assert.ok(readyAPI, 'browser integration is missing');
   const names = ['fileInput', 'openFile', 'prevPage', 'nextPage', 'zoomSelect', 'unitSelect', 'autoCopy', 'autoRefresh',
     'retainViewport', 'helpBtn', 'helpOverlay', 'closeHelp', 'canvasContainer', 'canvasWrapper', 'pdfCanvas', 'overlayCanvas',
-    'pageIndicator', 'coordinates', 'tooltip', 'reloadStatus', 'copyStatus'];
+    'pageIndicator', 'coordinates', 'tooltip', 'reloadStatus', 'copyStatus', 'keyboardShortcuts'];
   const nodes = Object.fromEntries(names.map(id => [id, new Element(id)]));
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   for (const id of ['startupStatus', 'viewerDiagnostics', 'viewerTrace', 'pageJump', 'pageNumber', 'goPage', 'pageTotal', 'pageJumpStatus', 'linkStatus', 'modeSelect', 'pageSurface', 'navigationColumn', 'navigationResize', 'thumbnailsToggle', 'thumbnailsPanel',
@@ -163,7 +163,7 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
   [doc.body, ...Object.values(nodes)].forEach(owned);
   doc.body.append(...Object.values(nodes));
   nodes.canvasWrapper.append(nodes.pdfCanvas, nodes.overlayCanvas, nodes.tooltip);
-  nodes.helpOverlay.append(nodes.closeHelp);
+  nodes.helpOverlay.append(nodes.keyboardShortcuts, nodes.closeHelp);
   nodes.pageJump?.append(nodes.goPage, nodes.pageNumber, nodes.pageTotal);
   if (nodes.pageSurface) nodes.canvasWrapper.append(nodes.pageSurface);
   nodes.navigationColumn.append(nodes.thumbnailsPanel, nodes.bookmarksPanel);
@@ -256,7 +256,10 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
   const requests = [];
   const fetcher = async (url, options) => {
     requests.push({ url, options });
-    if (url === '/api/source') return { ok: server, status: server ? 200 : 404, json: async () => metadata ? metadata() : ({ available: server, ready: true, version }) };
+    if (url === '/api/source') return sourceResponse ?? {
+      ok: server, status: server ? 200 : 404,
+      json: async () => metadata ? metadata() : ({ available: server, ready: true, version }),
+    };
     const response = { ok: true, headers: { get: () => version }, arrayBuffer: async () => bytes(body).buffer };
     return pdfResponse ? pdfResponse(response) : response;
   };
@@ -279,7 +282,7 @@ function setup({ server = false, picker, metadata, pdfResponse, clipboardError =
     key(key, properties = {}) { return doc.emit('keydown', { key, target: doc.activeElement, ...properties }); } };
 }
 
-test('Coordinates is the default and Read shows text without a canvas render or a view reset', async () => {
+test('Read is the default and switching modes does not rerender or reset the view', async () => {
   let textViewport;
   const h = setup({ renderText: (_, viewport) => { textViewport = viewport; }, configurePDF(pdf) {
     const getPage = pdf.getPage;
@@ -290,8 +293,11 @@ test('Coordinates is the default and Read shows text without a canvas render or 
     };
   } });
   await h.app.ready; await h.choose();
-  assert.equal(h.nodes.modeSelect?.value, 'coordinates');
-  assert.equal(h.textRequests.length, 0);
+  assert.equal(h.nodes.modeSelect?.value, 'read');
+  assert.match(h.nodes.pageSurface.textContent, /local-good/);
+  assert.equal(h.nodes.coordinates.style.visibility, 'hidden');
+  await h.setMode('coordinates');
+  assert.equal(h.nodes.pageSurface.textContent, '');
   Object.assign(h.win, { scrollX: 80, scrollY: 710 });
   Object.assign(h.nodes.canvasContainer, { scrollLeft: 31, scrollTop: 280 });
   h.nodes.unitSelect.value = 'mm';
@@ -319,7 +325,8 @@ test('Coordinates is the default and Read shows text without a canvas render or 
 });
 
 test('mode changes hide coordinate feedback without removing its layout space', async () => {
-  const h = setup({ clipboardError: true }); await h.app.ready; await h.choose();
+  const h = setup({ clipboardError: true }); await h.app.ready; await h.setMode('coordinates');
+  await h.choose();
   await h.nodes.pdfCanvas.emit('click', { clientX: 120, clientY: 238 });
   const { coordinates, copyStatus } = h.nodes;
   const original = [coordinates.textContent, copyStatus.textContent];
@@ -543,7 +550,8 @@ for (const mode of ['coordinates', 'read']) {
 }
 
 test('Coordinates swipes only when the page contact remains the sole active finger', async () => {
-  const h = setup(); await h.app.ready; await h.choose();
+  const h = setup(); await h.app.ready; await h.setMode('coordinates');
+  await h.choose();
   const canvas = h.nodes.pdfCanvas;
   const outside = h.nodes.modeSelect;
   const first = touch(7, canvas, 140);
@@ -586,7 +594,8 @@ test('Read leaves a one-finger pan native and preserves two-finger viewer zoom',
 });
 
 test('a Coordinates pinch can update its own view but cannot zoom a different committed page', async () => {
-  const h = setup(); await h.app.ready; await h.choose();
+  const h = setup(); await h.app.ready; await h.setMode('coordinates');
+  await h.choose();
   const canvas = h.nodes.pdfCanvas;
   const pair = [touch(7, canvas, 10), touch(19, canvas, 60)];
   const move = end => {
@@ -611,7 +620,7 @@ test('a Coordinates pinch can update its own view but cannot zoom a different co
 });
 
 test('queued Coordinates pinch work cannot run after a preceding page turn', async () => {
-  const h = setup(); await h.app.ready; await h.choose();
+  const h = setup(); await h.app.ready; await h.setMode('coordinates'); await h.choose();
   const canvas = h.nodes.pdfCanvas;
   const pair = [touch(7, canvas, 10), touch(19, canvas, 60)];
   await sendTouch(canvas, 'touchstart', pair, pair);
@@ -637,7 +646,8 @@ test('Read allows native text dragging and opens a file dropped on text', async 
 });
 
 test('click uses its own position; Shift bypasses auto-copy and removes parentheses', async () => {
-  const h = setup(); await h.app.ready; await h.choose();
+  const h = setup(); await h.app.ready; await h.setMode('coordinates');
+  await h.choose();
   h.nodes.autoCopy.checked = false;
   await h.nodes.pdfCanvas.emit('click', { clientX: 120, clientY: 238 }); // 72/144 points at 1.5x, plus content origin.
   assert.equal(h.copied.length, 0);
@@ -650,7 +660,8 @@ test('click uses its own position; Shift bypasses auto-copy and removes parenthe
 });
 
 test('units change existing crosshair immediately without rerender; selection persists', async () => {
-  const h = setup(); await h.app.ready; await h.choose();
+  const h = setup(); await h.app.ready; await h.setMode('coordinates');
+  await h.choose();
   await h.nodes.pdfCanvas.emit('mousemove', { clientX: 120, clientY: 238 });
   const renders = h.renders.length;
   h.nodes.unitSelect.value = 'in'; await h.nodes.unitSelect.emit('change');
@@ -661,7 +672,8 @@ test('units change existing crosshair immediately without rerender; selection pe
 });
 
 test('clipboard failure never reports success and does not clear reload warning', async () => {
-  const h = setup({ clipboardError: true }); await h.app.ready; await h.choose(); await h.key('r');
+  const h = setup({ clipboardError: true }); await h.app.ready; await h.setMode('coordinates');
+  await h.choose(); await h.key('r');
   const warning = h.nodes.reloadStatus.textContent;
   await h.nodes.pdfCanvas.emit('click', { clientX: 120, clientY: 238 });
   assert.match(h.nodes.copyStatus.textContent, /failed/i);
@@ -897,6 +909,102 @@ test('rapid navigation increments pages rather than reusing stale page numbers',
   h.app.dispose();
 });
 
+test('horizontal arrows turn pages and Ctrl+Home/End jump to presentation boundaries', async () => {
+  const h = setup(); await h.app.ready; await h.choose();
+  for (const [key, page, properties] of [
+    ['ArrowRight', 2, { target: h.nodes.nextPage }], ['ArrowLeft', 1], ['ArrowLeft', 1],
+    ['End', 4, { ctrlKey: true, target: h.nodes.zoomSelect }],
+    ['ArrowRight', 4], ['ArrowLeft', 3],
+    ['Home', 1, { ctrlKey: true }],
+  ]) {
+    assert.equal((await h.key(key, properties)).defaultPrevented, true);
+    assert.equal(h.app.controller.active.page, page);
+  }
+  for (const key of ['Home', 'End', 'ArrowLeft', 'ArrowRight']) {
+    assert.equal((await h.key(key, { ctrlKey: true, target: h.nodes.pageNumber })).defaultPrevented, false);
+    assert.equal((await h.key(key, { shiftKey: true })).defaultPrevented, false);
+  }
+  h.app.dispose();
+});
+
+test('server overrides replace, disable and take precedence over default shortcuts', async () => {
+  const metadata = deferred();
+  const h = setup({ server: true, metadata: () => metadata.promise });
+  assert.equal((await h.key('m')).defaultPrevented, false);
+  metadata.resolve({ available: false,
+    keybindings: { nextPage: ['B', 'Ctrl+Shift+J', 'ArrowUp'], prevPage: [], mode: ['Q'], help: ['F2'],
+      reload: ['Ctrl+Shift+R'], zoomIn: ['Shift+Plus'] } });
+  await h.app.ready;
+  assert.equal((await h.key('m')).defaultPrevented, false);
+  assert.equal((await h.key('q')).defaultPrevented, true);
+  assert.equal(h.nodes.modeSelect.value, 'coordinates');
+  await h.choose();
+  assert.equal((await h.key('ArrowUp', { target: h.nodes.zoomSelect })).defaultPrevented, false);
+  assert.equal((await h.key('ArrowRight')).defaultPrevented, false);
+  assert.equal((await h.key('N')).defaultPrevented, false);
+  assert.equal((await h.key('b')).defaultPrevented, true);
+  assert.equal(h.app.controller.active.page, 2);
+  assert.equal((await h.key('j', { ctrlKey: true })).defaultPrevented, false);
+  assert.equal((await h.key('J', { ctrlKey: true, shiftKey: true,
+    target: h.nodes.pageNumber })).defaultPrevented, false);
+  await h.key('J', { ctrlKey: true, shiftKey: true });
+  assert.equal(h.app.controller.active.page, 3);
+  assert.equal((await h.key('p')).defaultPrevented, false);
+  assert.equal((await h.key('r')).defaultPrevented, false);
+  assert.equal((await h.key('R', { ctrlKey: true, shiftKey: true, target: h.nodes.zoomSelect })).defaultPrevented, false);
+  assert.equal((await h.key('R', { ctrlKey: true, shiftKey: true })).defaultPrevented, true);
+  assert.match(h.nodes.reloadStatus.textContent, /cannot be re-read/);
+  assert.equal((await h.key('=')).defaultPrevented, false);
+  await h.key('+', { shiftKey: true });
+  assert.equal(h.app.controller.active.scale, 2);
+  await h.key('Home', { ctrlKey: true });
+  assert.equal(h.app.controller.active.page, 1);
+  assert.equal((await h.key('F2')).defaultPrevented, true);
+  assert.match(h.nodes.helpOverlay.textContent, /Ctrl\+Shift\+J/);
+  await h.key('Escape');
+  assert.equal(h.nodes.helpOverlay.open, false);
+  h.app.dispose();
+});
+
+test('default R leaves editable controls and modified browser shortcuts alone', async () => {
+  const h = setup(); await h.app.ready; await h.choose();
+  for (const properties of [
+    { ctrlKey: true }, { altKey: true }, { shiftKey: true }, { metaKey: true },
+    { target: h.nodes.zoomSelect }, { target: h.nodes.pageNumber },
+    { target: { tagName: 'TEXTAREA' } }, { target: { isContentEditable: true } },
+  ]) {
+    assert.equal((await h.key('r', properties)).defaultPrevented, false);
+  }
+  assert.equal(h.nodes.reloadStatus.textContent, '');
+  assert.equal((await h.key('r')).defaultPrevented, true);
+  assert.match(h.nodes.reloadStatus.textContent, /cannot be re-read/);
+  h.app.dispose();
+});
+
+test('an HTML server error leaves keyboard shortcuts inactive and manual controls usable', async () => {
+  const h = setup({ sourceResponse: new Response('Error page', {
+    status: 500, headers: { 'Content-Type': 'text/html' },
+  }) });
+  await h.app.ready;
+  assert.equal((await h.key('m')).defaultPrevented, false);
+  assert.equal(h.nodes.modeSelect.value, 'read');
+  await h.nodes.helpBtn.emit('click');
+  assert.match(h.nodes.helpOverlay.textContent, /shortcuts unavailable/i);
+  await h.key('Escape');
+  await h.choose();
+  await h.nodes.nextPage.emit('click');
+  assert.equal(h.app.controller.active.page, 2);
+  h.app.dispose();
+});
+
+test('a successful static HTML fallback uses default shortcuts', async () => {
+  const h = setup({ sourceResponse: new Response('Viewer HTML', { headers: { 'Content-Type': 'text/html' } }) });
+  await h.app.ready;
+  assert.equal((await h.key('m')).defaultPrevented, true);
+  assert.equal(h.nodes.modeSelect.value, 'coordinates');
+  h.app.dispose();
+});
+
 test('M cycles the Mode dropdown without disrupting the current view or control focus', async () => {
   const h = setup();
   await h.app.ready;
@@ -908,8 +1016,8 @@ test('M cycles the Mode dropdown without disrupting the current view or control 
   canvasContainer.scrollTop = 42;
 
   assert.equal((await h.key('m')).defaultPrevented, true);
-  assert.equal(modeSelect.value, 'read');
-  assert.equal(canvasWrapper.getAttribute('data-mode'), 'read');
+  assert.equal(modeSelect.value, 'coordinates');
+  assert.equal(canvasWrapper.getAttribute('data-mode'), 'coordinates');
   assert.equal(h.doc.activeElement, zoomSelect);
   assert.equal(pageIndicator.textContent, 'Page 2 / 4');
   assert.equal(zoomSelect.value, '1.5');
@@ -919,18 +1027,18 @@ test('M cycles the Mode dropdown without disrupting the current view or control 
     { ctrlKey: true }, { altKey: true }, { metaKey: true }, { isComposing: true }, { defaultPrevented: true }]) {
     const event = await h.key('m', properties);
     assert.equal(event.preventDefaultCalls, 0);
-    assert.equal(modeSelect.value, 'read');
+    assert.equal(modeSelect.value, 'coordinates');
   }
   await h.key('m', { repeat: true });
-  assert.equal(modeSelect.value, 'read');
+  assert.equal(modeSelect.value, 'coordinates');
   await helpBtn.emit('click');
   await h.key('m');
-  assert.equal(modeSelect.value, 'read');
+  assert.equal(modeSelect.value, 'coordinates');
   await h.key('Escape');
   modeSelect.focus();
   assert.equal((await h.key('M', { shiftKey: true })).defaultPrevented, true);
-  assert.equal(modeSelect.value, 'coordinates');
-  assert.equal(canvasWrapper.getAttribute('data-mode'), 'coordinates');
+  assert.equal(modeSelect.value, 'read');
+  assert.equal(canvasWrapper.getAttribute('data-mode'), 'read');
   assert.equal(h.doc.activeElement, modeSelect);
   h.app.dispose();
 });
@@ -972,7 +1080,9 @@ test('page shortcuts preserve native control behavior, text editing and modifier
   await h.key('n'); // Page 2 makes either direction and either jump observable.
   unitSelect.value = 'mm';
   for (const target of [zoomSelect, unitSelect, autoCopy, nextPage]) {
-    for (const key of ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab', ' ', 'Enter']) {
+    const nativeKeys = ['ArrowUp', 'ArrowDown', 'Tab', ' ', 'Enter'];
+    if (target !== nextPage) nativeKeys.push('ArrowLeft', 'ArrowRight');
+    for (const key of nativeKeys) {
       assert.equal((await h.key(key, { target })).defaultPrevented, false, `${key} at ${target.id}`);
       assert.equal(pageIndicator.textContent, 'Page 2 / 4');
     }
@@ -988,7 +1098,8 @@ test('page shortcuts preserve native control behavior, text editing and modifier
     }
   }
   for (const key of ['n', 'p', 'PageDown', 'PageUp', 'End', 'Home']) {
-    for (const properties of [{ ctrlKey: true }, { metaKey: true }, { altKey: true },
+    const control = ['Home', 'End'].includes(key) ? { ctrlKey: true, shiftKey: true } : { ctrlKey: true };
+    for (const properties of [control, { metaKey: true }, { altKey: true },
       { isComposing: true }, { defaultPrevented: true }]) {
       const event = await h.key(key, properties);
       assert.equal(event.preventDefaultCalls, 0, `${key} with ${Object.keys(properties)[0]}`);
@@ -1186,7 +1297,8 @@ test('failed zoom staging keeps active zoom and restores its dropdown value', as
 
 test('physical readout and staging transform remain aligned at DPR 1, 2 and 3', async () => {
   for (const dpr of [1, 2, 3]) {
-    const h = setup({ dpr }); await h.app.ready; await h.choose();
+    const h = setup({ dpr }); await h.app.ready; await h.setMode('coordinates');
+    await h.choose();
     await h.nodes.pdfCanvas.emit('mousemove', { clientX: 120, clientY: 238 });
     assert.match(h.nodes.coordinates.textContent, /\(2.54cm,5.08cm\)/);
     assert.deepEqual(h.renders.at(-1).transform, [dpr, 0, 0, dpr, 0, 0]);
@@ -1894,6 +2006,7 @@ test('page selection, touch cancellation, and long presses suppress only their o
 test('link extraction is lazy and a failed read leaves the committed text available', async () => {
   let attempts = 0;
   const h = setup({ annotations() { attempts++; throw Error('link extraction failed'); } });
+  await h.setMode('coordinates');
   await h.choose();
   assert.equal(attempts, 0);
   await h.setMode('read');
@@ -2129,6 +2242,7 @@ for (const [name, clientTop, destination] of [
 for (const change of ['mode round trip', 'page commit']) {
   test(`a Coordinates press cannot copy after a ${change}`, async () => {
     const h = setup();
+    await h.setMode('coordinates');
     await h.choose();
     const { pdfCanvas } = h.nodes;
     const point = pointer(30, 20);
@@ -2369,6 +2483,7 @@ test('repair: raster is bounded while large CSS zoom and coordinate mapping are 
   const h = setup({ dpr: 3 }); await h.app.ready;
   h.nodes.zoomSelect.value = '12.0';
   await h.nodes.zoomSelect.emit('change');
+  await h.setMode('coordinates');
   await h.choose();
   const { canvas, width, height } = h.app.controller.active;
   assert.equal(width, 3600);
@@ -2505,7 +2620,8 @@ test('Read hover uses the hand cursor only on actionable parts of the current pa
     ]) }),
     { ...externalAnnotation, rect: [100, 380, 150, 390] },
   ] });
-  await h.app.ready; await h.choose();
+  await h.app.ready; await h.setMode('coordinates');
+  await h.choose();
   const wrapper = h.nodes.canvasWrapper;
   const hasHand = () => wrapper.getAttribute('data-link-hover') !== null;
   const hover = (x, y, pointerType = 'mouse') =>

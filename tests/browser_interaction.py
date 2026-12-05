@@ -26,7 +26,7 @@ from selenium.webdriver.support.ui import Select, WebDriverWait
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from server import create_server
+from server import create_server, read_keybindings
 
 
 @contextlib.contextmanager
@@ -139,6 +139,17 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     if not fixed:
         node("fileInput").send_keys(str(pdf))
     wait.until(lambda _: node("pageIndicator").get_attribute("textContent") == "Page 1 / 2")
+    mode = Select(node("modeSelect"))
+    assert mode.first_selected_option.get_attribute("value") == "read"
+    browser.execute_script("arguments[0].focus({preventScroll: true})", node("goPage"))
+    for key, position in [(Keys.RIGHT, 2), (Keys.LEFT, 1), (Keys.END, 2), (Keys.HOME, 1)]:
+        action = ActionChains(browser)
+        if key in (Keys.END, Keys.HOME):
+            action.key_down(Keys.CONTROL).send_keys(key).key_up(Keys.CONTROL)
+        else:
+            action.send_keys(key)
+        action.perform()
+        wait.until(lambda _: node("pageIndicator").get_attribute("textContent") == f"Page {position} / 2")
     page_field = node("pageNumber")
     assert page_field.get_attribute("value") == "1"
     page_field.clear()
@@ -153,7 +164,7 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     page_field.send_keys("1")
     node("goPage").click()
     wait.until(lambda _: node("pageIndicator").get_attribute("textContent") == "Page 1 / 2")
-    mode = Select(node("modeSelect"))
+    mode.select_by_value("coordinates")
     assert mode.first_selected_option.get_attribute("value") == "coordinates"
     assert not browser.find_elements(By.CSS_SELECTOR, "#pageSurface .pageLink")
     print("Checking Coordinates, native selection and paste", viewer_url, flush=True)
@@ -362,10 +373,26 @@ with tempfile.TemporaryDirectory() as work, contextlib.ExitStack() as stack:
     fixture(pdf, external_url)
     fixed_url = stack.enter_context(serve(create_server(pdf, port=0)))
     static_url = stack.enter_context(serve(ThreadingHTTPServer(("127.0.0.1", 0), SimpleHTTPRequestHandler)))
+    config = Path(work) / "viewer.json"
+    config.write_text('{"keybindings":{"nextPage":["J"],"mode":[]}}', encoding="utf-8")
+    configured_url = stack.enter_context(serve(create_server(port=0, keybindings=read_keybindings(config))))
     browser = stack.enter_context(open_browser())
     try:
         for url, fixed in [(static_url, False), (fixed_url, True)]:
             check(browser, url, pdf, external_url, requests, fixed=fixed)
+        browser.get(configured_url)
+        browser.find_element(By.ID, "fileInput").send_keys(str(pdf))
+        wait = WebDriverWait(browser, 12, poll_frequency=0.1)
+        indicator = browser.find_element(By.ID, "pageIndicator")
+        wait.until(lambda _: indicator.get_attribute("textContent") == "Page 1 / 2")
+        next_button = browser.find_element(By.ID, "nextPage")
+        wait.until(lambda _: next_button.get_attribute("title") == "Next page (J)")
+        browser.execute_script("arguments[0].focus({preventScroll: true})", next_button)
+        ActionChains(browser).send_keys(Keys.RIGHT, "m").perform()
+        assert indicator.get_attribute("textContent") == "Page 1 / 2"
+        assert Select(browser.find_element(By.ID, "modeSelect")).first_selected_option.get_attribute("value") == "read"
+        ActionChains(browser).send_keys("j").perform()
+        wait.until(lambda _: indicator.get_attribute("textContent") == "Page 2 / 2")
     except Exception:
         print("Browser failure at", browser.current_url, file=sys.stderr)
         directory = Path(os.environ["RUNNER_TEMP"]) / "pdf-browser-failure"
