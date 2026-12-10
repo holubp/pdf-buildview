@@ -130,6 +130,51 @@ def copy_pdf_text(browser, first="First line of text."):
     browser.execute_script("getSelection().removeAllRanges()")
 
 
+def check_screen_paging(browser, wait, node):
+    """Read through a zoomed portrait page, then return to its last screen."""
+    zoom = node("zoomSelect")
+    Select(zoom).select_by_value("6.0")
+    wait.until(lambda _: node("pdfCanvas").size["height"] == 1804)
+    browser.execute_script("window.scrollTo(0, 0); arguments[0].focus({preventScroll:true})", zoom)
+
+    def page_bottom():
+        return browser.execute_script("""
+            const canvas = document.getElementById('pdfCanvas');
+            return canvas.getBoundingClientRect().top + canvas.clientTop + canvas.clientHeight
+                   - document.documentElement.clientHeight;
+        """)
+
+    def current_page():
+        return node("pageNumber").get_attribute("value")
+
+    height = browser.execute_script("return document.documentElement.clientHeight")
+    before = page_bottom()
+    assert before > height, (before, height)
+    ActionChains(browser).send_keys(Keys.PAGE_DOWN).perform()
+    wait.until(lambda _: page_bottom() < before)
+    moved = before - page_bottom()
+    assert 0.85 * height < moved < 0.95 * height and current_page() == "1", (moved, height)
+    while page_bottom() > 1:
+        before = page_bottom()
+        ActionChains(browser).send_keys(Keys.PAGE_DOWN).perform()
+        wait.until(lambda _: page_bottom() < before)
+        assert current_page() == "1"
+    assert abs(page_bottom()) <= 1
+    ActionChains(browser).send_keys(Keys.PAGE_DOWN).perform()
+    wait.until(lambda _: current_page() == "2")
+    top = browser.execute_script("const c = arguments[0]; return c.getBoundingClientRect().top + c.clientTop", node("pdfCanvas"))
+    assert -1 <= top < height, top
+    ActionChains(browser).send_keys(Keys.PAGE_UP).perform()
+    wait.until(lambda _: current_page() == "1")
+    assert abs(page_bottom()) <= 1
+    ActionChains(browser).send_keys(Keys.PAGE_UP).perform()
+    wait.until(lambda _: page_bottom() > 1)
+    assert current_page() == "1" and browser.switch_to.active_element == zoom
+    Select(zoom).select_by_value("1.5")
+    wait.until(lambda _: node("pdfCanvas").size["height"] == 454)
+    browser.execute_script("window.scrollTo(0, 0)")
+
+
 def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     wait = WebDriverWait(browser, 12, poll_frequency=0.1)
     browser.set_window_size(1040, 850)
@@ -143,6 +188,8 @@ def check(browser, viewer_url, pdf, external_url, requests, *, fixed):
     wait.until(lambda _: node("pageIndicator").get_attribute("textContent") == "Page 1 / 2")
     mode = Select(node("modeSelect"))
     assert mode.first_selected_option.get_attribute("value") == "read"
+    if fixed:
+        check_screen_paging(browser, wait, node)
     browser.execute_script("arguments[0].focus({preventScroll: true})", node("goPage"))
     for key, position in [(Keys.RIGHT, 2), (Keys.LEFT, 1), (Keys.END, 2), (Keys.HOME, 1)]:
         action = ActionChains(browser)

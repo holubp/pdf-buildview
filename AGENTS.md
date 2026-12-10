@@ -110,6 +110,9 @@ from syntax checks and disclose any that were not run.
 - Record B/F history only for committed page and destination changes. Store zoom
   and both scroll offsets. Keep the two history stacks bounded, preserve them
   through same-source reload, and clear them on a successful source change.
+- Measure screen paging against the PDF when the queued keypress runs. The
+  final scroll step must expose the page edge before a later press turns the
+  page. Align the destination using its own rendered height.
 - Use the page number form for Enter and Go. Keep editing and modified shortcuts
   native. Derive link hover from the clipped actionable regions and clear hover
   when a committed view is retired.

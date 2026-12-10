@@ -7,8 +7,10 @@
     // Use "Plus", "Equal", and "Minus" for the keys +, =, and -.
 
     // Page navigation
-    // "prevPage": ["P", "Shift+P", "PageUp", "ArrowLeft", "Ctrl+ArrowLeft"]
-    // "nextPage": ["N", "Shift+N", "PageDown", "ArrowRight", "Ctrl+ArrowRight"]
+    // "prevPage": ["P", "Shift+P", "ArrowLeft", "Ctrl+ArrowLeft"]
+    // "nextPage": ["N", "Shift+N", "ArrowRight", "Ctrl+ArrowRight"]
+    // "prevScreen": ["PageUp"]
+    // "nextScreen": ["PageDown"]
     // "firstPage": ["Home", "Ctrl+Home"]
     // "lastPage": ["End", "Ctrl+End"]
 

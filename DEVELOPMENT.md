@@ -153,6 +153,9 @@ behavior preserved in inputs and dropdowns. The navigation divider handles its
 own horizontal arrows before the document-wide handler.
 The handler cancels the browser default synchronously for any handled page key.
 Relative turns and End use the current document when their queued command runs.
+Screen paging measures the displayed PDF against the window when the command
+runs. A step within a page scrolls the existing bitmap. Crossing a page edge
+records a history entry and aligns the new page after its dimensions are known.
 
 The launcher passes `--config` to Python after resolving Cygwin path syntax for
 the selected interpreter. With no explicit path, Python looks for

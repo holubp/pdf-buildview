@@ -245,6 +245,15 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     };
   }
 
+  // The canvas container expands to the PDF's height. Vertical reading uses
+  // the window and stops at the PDF edges, excluding status text below it.
+  function readingBounds() {
+    const height = doc.documentElement.clientHeight || win.innerHeight;
+    const top = win.scrollY + canvas.getBoundingClientRect().top + canvas.clientTop;
+    const end = Math.max(0, top + cssHeight - height);
+    return { top, start: Math.max(0, Math.min(top, end)), end, height };
+  }
+
   function scrollToLink({ left, top, right, bottom }) {
     const frame = visibleCanvasFrame();
     const width = Math.min(frame.viewportWidth, container.clientWidth);
@@ -319,7 +328,7 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     pageTotal.textContent = `/ ${candidate.doc.numPages}`;
     if (hasCrosshair) updateOverlays(lastX, lastY);
     container.scrollLeft = view.containerX; container.scrollTop = view.containerY;
-    win.scrollTo(view.x, view.y);
+    win.scrollTo(view.x, view.readingEdge ? readingBounds()[view.readingEdge] : view.y);
     if (linkTarget) scrollToLink(linkTarget);
     if (controller.active?.doc === candidate.doc) panels.setPage(page);
   }
@@ -618,6 +627,21 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
     return navigateWithHistory(change, options);
   }
   const turnPage = delta => choosePage(view => ({ page: view.page + delta }));
+  function turnScreen(direction) {
+    return choosePage(view => {
+      const { top, end, height } = readingBounds();
+      const remaining = direction > 0 ? end - view.y : view.y - top;
+      if (remaining > 1) {
+        const step = Math.min(remaining, 0.9 * height);
+        win.scrollTo(view.x, view.y + direction * step);
+        // The current bitmap is still valid. No render or history entry.
+        return {};
+      }
+      const next = view.page + direction;
+      if (next < 1 || next > controller.active.doc.numPages) return {};
+      return { page: next, containerY: 0, readingEdge: direction > 0 ? 'start' : 'end' };
+    });
+  }
   const zoom = direction => navigate(view => {
     const next = direction > 0 ? zoomSteps.find(step => step > view.scale) : [...zoomSteps].reverse().find(step => step < view.scale);
     return { scale: next ?? view.scale };
@@ -648,10 +672,12 @@ export function createViewer({ pdfjsLib, doc = document, win = window, nav = nav
   listen(help, 'click', event => { if (event.target === help) closeHelp(); });
   listen(help, 'cancel', event => { event.preventDefault(); closeHelp(); });
   let shortcutActions = new Map();
-  const toolbarShortcuts = new Set(['prevPage', 'nextPage', 'firstPage', 'lastPage', 'back', 'forward', 'mode']);
+  const toolbarShortcuts = new Set(['prevPage', 'nextPage', 'prevScreen', 'nextScreen', 'firstPage', 'lastPage', 'back', 'forward', 'mode']);
   const pageShortcuts = {
     prevPage: () => turnPage(-1),
     nextPage: () => turnPage(1),
+    prevScreen: () => turnScreen(-1),
+    nextScreen: () => turnScreen(1),
     firstPage: () => choosePage({ page: 1 }),
     lastPage: () => choosePage(() => ({ page: controller.active.doc.numPages })),
     zoomIn: () => zoom(1),

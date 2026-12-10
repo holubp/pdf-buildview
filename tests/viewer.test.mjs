@@ -1043,6 +1043,57 @@ test('M cycles the Mode dropdown without disrupting the current view or control 
   h.app.dispose();
 });
 
+test('screen paging reads the current PDF to its edge before turning and saves only page turns in history', async () => {
+  const h = setup(); await h.app.ready; await h.choose();
+  const { win, nodes: { pdfCanvas, zoomSelect, canvasContainer } } = h;
+  const originalRect = pdfCanvas.getBoundingClientRect.bind(pdfCanvas);
+  pdfCanvas.getBoundingClientRect = () => ({ ...originalRect(), top: 40 - win.scrollY });
+  Object.assign(win, { innerHeight: 200, scrollY: 0, scrollX: 9 });
+  canvasContainer.scrollLeft = 14;
+  zoomSelect.focus();
+  const position = () => [h.app.controller.active.page, win.scrollY];
+  const renders = h.renders.length;
+  assert.equal((await h.key('PageUp')).defaultPrevented, true);
+  assert.deepEqual(position(), [1, 0]);
+  await Promise.all([h.key('PageDown'), h.key('PageDown')]);
+  assert.deepEqual(position(), [1, 360]);
+  await h.key('PageDown');
+  assert.deepEqual(position(), [1, 442]); // PDF starts at 42 and is 600 CSS pixels high.
+  assert.equal(h.renders.length, renders);
+  assert.equal((await h.key('b')).defaultPrevented, false);
+  await h.key('PageDown');
+  assert.equal(h.app.controller.active.page, 2);
+  assert.ok(pdfCanvas.getBoundingClientRect().top + pdfCanvas.clientTop >= -1);
+  await h.key('b');
+  assert.deepEqual(position(), [1, 442]);
+  await h.key('f');
+  await h.key('PageUp');
+  assert.deepEqual(position(), [1, 442]);
+  await h.key('PageUp');
+  assert.deepEqual(position(), [1, 262]);
+  await h.key('PageUp'); await h.key('PageUp');
+  assert.deepEqual(position(), [1, 42]);
+  await h.key('PageUp');
+  assert.deepEqual(position(), [1, 42]);
+  assert.equal(win.scrollX, 9);
+  assert.equal(canvasContainer.scrollLeft, 14);
+  assert.equal(h.doc.activeElement, zoomSelect);
+  h.app.dispose();
+});
+
+test('admins can remap screen paging independently of whole-page turns', async () => {
+  const h = setup({ server: true, metadata: async () => ({ available: false,
+    keybindings: { nextScreen: ['J'], nextPage: ['PageDown'] } }) });
+  await h.app.ready; await h.choose();
+  Object.assign(h.win, { innerHeight: 200, scrollY: 0 });
+  assert.equal((await h.key('j')).defaultPrevented, true);
+  assert.equal(h.app.controller.active.page, 1);
+  assert.ok(h.win.scrollY > 0);
+  await h.key('PageDown');
+  assert.equal(h.app.controller.active.page, 2);
+  h.app.dispose();
+});
+
 test('page shortcuts consume defaults across nontext controls and keep focus and zoom', async () => {
   const h = setup({ server: true }); await h.app.ready;
   const { zoomSelect, unitSelect, autoRefresh, autoCopy, retainViewport, openFile,

@@ -115,7 +115,8 @@ enabled by the server administrator.
 | Open PDF | Choose File, drag/drop, or supply a filename to `run.sh` |
 | Re-read current PDF | **R**, without Ctrl/Alt/Shift/Command |
 | Automatic refresh | **Auto-refresh** checkbox, on by default for a server PDF |
-| Previous/next page | Buttons, **Left/Right**, **P/N**, **Page Up/Page Down**, **Ctrl+Left/Right**, or a one-finger horizontal swipe in Coordinates |
+| Previous/next page | Buttons, **Left/Right**, **P/N**, **Ctrl+Left/Right**, or a one-finger horizontal swipe in Coordinates |
+| Read one screen at a time | **Page Down/Page Up** scroll by 90% of the window height. Once the bottom or top of the PDF page is visible, the next press opens the next page at its top or the previous page at its bottom. |
 | First/last page | **Home/End** or **Ctrl+Home/Ctrl+End** |
 | Jump to a page | Edit the page number at the top right and press **Enter** or **Go** |
 | Back/forward through views | **B** / **F** restore the page, zoom, and scroll position |
@@ -195,9 +196,13 @@ matches another action’s default, the explicit assignment wins. Duplicate
 explicit chords and invalid configuration are reported at startup. Restart
 the server after editing the file, then reload the viewer tab.
 
+If your configuration explicitly assigns `PageUp` and `PageDown` to
+`prevPage` and `nextPage`, those keys still turn whole pages. Remove those
+two assignments to use the default screen-by-screen scrolling.
+
 | Actions | Configuration names |
 | --- | --- |
-| Page navigation | `prevPage`, `nextPage`, `firstPage`, `lastPage` |
+| Page navigation | `prevPage`, `nextPage`, `prevScreen`, `nextScreen`, `firstPage`, `lastPage` |
 | View history and viewer controls | `back`, `forward`, `mode`, `reload`, `help` |
 | Zoom and scroll | `zoomIn`, `zoomOut`, `scrollUp`, `scrollDown` |
 | Crosshair movement in Coordinates | `crosshairLeft`, `crosshairRight`, `crosshairUp`, `crosshairDown` |

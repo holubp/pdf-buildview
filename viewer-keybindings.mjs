@@ -1,7 +1,9 @@
 /** Viewer-wide keyboard shortcuts. Native control keys are handled separately. */
 export const SHORTCUTS = {
-  prevPage: ['Previous page', 'P', 'Shift+P', 'PageUp', 'ArrowLeft', 'Ctrl+ArrowLeft'],
-  nextPage: ['Next page', 'N', 'Shift+N', 'PageDown', 'ArrowRight', 'Ctrl+ArrowRight'],
+  prevPage: ['Previous page', 'P', 'Shift+P', 'ArrowLeft', 'Ctrl+ArrowLeft'],
+  nextPage: ['Next page', 'N', 'Shift+N', 'ArrowRight', 'Ctrl+ArrowRight'],
+  prevScreen: ['Scroll up one screen or go to the previous page', 'PageUp'],
+  nextScreen: ['Scroll down one screen or go to the next page', 'PageDown'],
   firstPage: ['First page', 'Home', 'Ctrl+Home'],
   lastPage: ['Last page', 'End', 'Ctrl+End'],
   back: ['Previous view', 'B'],

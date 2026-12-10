@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent
 DEBUG_LIMIT = 2048
 CONFIG_LIMIT = 32 * 1024
 CONFIG_TOKENS = re.compile(r'"(?:[^"\\]|\\.)*"|//[^\r\n]*')
-KEY_ACTIONS = frozenset('prevPage nextPage firstPage lastPage back forward mode reload help '
+KEY_ACTIONS = frozenset('prevPage nextPage prevScreen nextScreen firstPage lastPage back forward mode reload help '
                         'zoomIn zoomOut scrollUp scrollDown crosshairLeft crosshairRight '
                         'crosshairUp crosshairDown'.split())
 KEY_MODIFIERS = ('Ctrl', 'Alt', 'Shift', 'Meta')
